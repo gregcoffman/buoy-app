@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 editor.drawsBackground = false
             }
         }
+        NSTableView.letTextTakeFirstClick()
         notifications.setNeedsReschedule()
 
         #if DEBUG
@@ -178,6 +179,10 @@ struct BuoyCommands: Commands {
             Divider()
             Button(store.expandedTaskID == nil ? "Open Task" : "Close Task") { store.toggleExpanded() }
                 .keyboardShortcut("i")
+            // Return in the list does this too. No key equivalent here, or Return would stop
+            // working in every text field.
+            Button("Rename") { if let id = selected.first { store.beginRename(id) } }
+                .disabled(selected.count != 1 || store.task(selected[0])?.isCompleted != false)
             Button("Skip This Occurrence") { store.skip(selected, undoManager: undoManager) }
                 .disabled(!selected.contains { store.task($0)?.recurrence != nil })
             Divider()

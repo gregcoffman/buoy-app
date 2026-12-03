@@ -37,6 +37,8 @@ You can also open `Package.swift` in Xcode.
 - **Agent order**: your agent can put your todo list in order (Today follows it; anything new sits on top until it orders again) and the Ready column, separately. Each reorder can be undone from the message that appears.
 - **Tags** appear in the sidebar once used, but you never have to organize anything to get started.
 - **Open a task** by double-clicking it: it expands in place into a card for notes, dates, lead time, repeat and tags. Changes save as you go.
+- **Rename** a task without opening it: click its title once to select it, then click the title again (or press Return, or right-click ▸ **Rename**). Return saves, Esc cancels.
+- **Rename** a task without opening it: click its title once to select it, then click the title again (or press Return, or right-click ▸ **Rename**). Return saves, Esc cancels.
 - **Tomorrow peek**: the bottom of Today quietly lists what rises tomorrow.
 - **Not now**: a task with no due date that has sat in Today for two weeks shows its age and offers to snooze it.
 - **Skip This Occurrence** (context menu or a task's ⋯ menu) moves a repeating task on without logging it.
@@ -78,6 +80,8 @@ The Show On / Due / Lead chips let you set or correct dates: one click on Today,
 | ⇧⌘T | Move to Today |
 | ⌥⌘L | Move to Later |
 | ⌘I or double-click | Open or close a task in place (Esc closes) |
+| Return | Rename the selected task in place (Esc cancels) |
+| Return | Rename the selected task in place (Esc cancels) |
 | ⌘1 … ⌘7 | The Bridge, Today, Upcoming, Later, Logbook, Delegated, Notes (sidebar order) |
 | ⌘C / ⇧⌘C | Copy selected notes / Copy all notes and archive them |
 | ⌫ | Delete selected |

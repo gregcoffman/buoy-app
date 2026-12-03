@@ -1,3 +1,4 @@
+import AppKit
 import BuoyCore
 import SwiftUI
 
@@ -20,11 +21,91 @@ struct TaskRow: View {
     var body: some View {
         if store.expandedTaskID == task.id {
             TaskCard(taskID: task.id)
+        } else if store.renamingTaskID == task.id {
+            collapsed
         } else {
-            CollapsedTaskRow(task: task, context: context)
-                .modifier(RiseIn(active: store.recentlyRisen.contains(task.id)))
-                .modifier(FadeIn(active: store.recentlyAdded.contains(task.id)))
+            // Drag onto Today or Later in the sidebar to move it there. Not on the open card or
+            // while renaming: the drag would swallow clicks meant for the text.
+            collapsed.draggable(task.id.uuidString)
         }
+    }
+
+    private var collapsed: some View {
+        CollapsedTaskRow(task: task, context: context)
+            .modifier(RiseIn(active: store.recentlyRisen.contains(task.id)))
+            .modifier(FadeIn(active: store.recentlyAdded.contains(task.id)))
+    }
+}
+
+/// The title as a text field, for fixing it without opening the task. Return or clicking
+/// away saves; Esc puts the old title back.
+private struct RenameField: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.undoManager) private var undoManager
+    let task: BuoyTask
+
+    @State private var text = ""
+    @State private var cancelled = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Title", text: $text)
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .onSubmit { store.finishRename(task.id, to: text, undoManager: undoManager) }
+            .onExitCommand {
+                cancelled = true
+                store.cancelRename()
+            }
+            .onChange(of: focused) {
+                if !focused && !cancelled { store.finishRename(task.id, to: text, undoManager: undoManager) }
+            }
+            .onAppear {
+                text = task.title
+                // The list is still settling after the menu or key press; focus once it has.
+                DispatchQueue.main.async { focused = true }
+            }
+    }
+}
+
+/// Marks a title so a plain click on it can be noticed without taking the click away from
+/// the list, which still selects the row and opens it on a double-click.
+private struct TitleClickRegion: NSViewRepresentable {
+    let onClick: () -> Void
+
+    func makeNSView(context: Context) -> RegionView {
+        let view = RegionView()
+        view.onClick = onClick
+        return view
+    }
+
+    func updateNSView(_ view: RegionView, context: Context) { view.onClick = onClick }
+
+    final class RegionView: NSView {
+        var onClick: (() -> Void)?
+        private static let regions = NSHashTable<RegionView>.weakObjects()
+        private static var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { Self.regions.remove(self); return }
+            Self.regions.add(self)
+            guard Self.monitor == nil else { return }
+            Self.monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+                // Runs before the list sees the click, so the selection is still the old one.
+                guard event.clickCount == 1,
+                      event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty else { return event }
+                for region in Self.regions.allObjects where region.window === event.window {
+                    if region.bounds.contains(region.convert(event.locationInWindow, from: nil)) {
+                        region.onClick?()
+                        break
+                    }
+                }
+                return event
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 
@@ -45,10 +126,18 @@ private struct CollapsedTaskRow: View {
             checkbox
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(task.title)
-                        .strikethrough(done, color: .secondary)
-                        .foregroundStyle(done ? .secondary : .primary)
-                        .lineLimit(1)
+                    if store.renamingTaskID == task.id {
+                        RenameField(task: task)
+                    } else {
+                        Text(task.title)
+                            .strikethrough(done, color: .secondary)
+                            .foregroundStyle(done ? .secondary : .primary)
+                            .lineLimit(1)
+                            // Click the title of the selected task to rename it, as in Finder.
+                            .background(TitleClickRegion {
+                                if !task.isCompleted { store.clickedTitle(task.id) }
+                            })
+                    }
                     if !task.notes.isEmpty {
                         Image(systemName: "doc.text").font(.caption2).foregroundStyle(.tertiary)
                     }

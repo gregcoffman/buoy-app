@@ -234,6 +234,13 @@ struct TaskListScreen: View {
         .onDeleteCommand {
             store.delete(Array(store.selection), undoManager: undoManager)
         }
+        // Return on one selected task edits its title in place, like renaming a file in Finder.
+        .onKeyPress(.return) {
+            guard store.renamingTaskID == nil, store.expandedTaskID == nil, store.selection.count == 1,
+                  let id = store.selection.first, let task = store.task(id), !task.isCompleted else { return .ignored }
+            store.beginRename(id)
+            return .handled
+        }
         .onChange(of: store.selection) {
             // Selecting another task closes the open one.
             if let open = store.expandedTaskID, !store.selection.isEmpty, !store.selection.contains(open) {
@@ -254,8 +261,6 @@ struct TaskListScreen: View {
         ForEach(rows, id: \.task.id) { row in
             TaskRow(task: row.task, context: row.context)
                 .tag(row.task.id)
-                // Drag onto Today or Later in the sidebar to move it there.
-                .draggable(row.task.id.uuidString)
                 .selectionDisabled(store.expandedTaskID == row.task.id)
                 .listRowSeparator(.hidden)
                 .listRowBackground(store.expandedTaskID == row.task.id ? Color.clear : nil)
@@ -715,6 +720,9 @@ struct TaskActions: View {
         let done = tasks.filter(\.isCompleted)
         if ids.count == 1, let id = ids.first {
             Button("Open") { store.expand(id) }
+            if active.count == 1 {
+                Button("Rename") { store.beginRename(id) }
+            }
             Divider()
         }
         if !active.isEmpty {

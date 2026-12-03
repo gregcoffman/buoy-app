@@ -339,3 +339,22 @@ struct WindowDragArea: NSViewRepresentable {
         }
     }
 }
+
+// MARK: - Click into text in lists
+
+extension NSTableView {
+    /// Lists only let a text field take a click once its row is selected, so the title of an
+    /// open task (whose row is never selected) needed a double-click to edit. Let editable
+    /// text take the first click, as it does everywhere else.
+    static func letTextTakeFirstClick() {
+        guard let original = class_getInstanceMethod(NSTableView.self, #selector(validateProposedFirstResponder(_:for:))),
+              let replacement = class_getInstanceMethod(NSTableView.self, #selector(buoy_validateProposedFirstResponder(_:for:)))
+        else { return }
+        method_exchangeImplementations(original, replacement)
+    }
+
+    @objc private func buoy_validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
+        if let field = responder as? NSTextField, field.isEditable { return true }
+        return buoy_validateProposedFirstResponder(responder, for: event)
+    }
+}

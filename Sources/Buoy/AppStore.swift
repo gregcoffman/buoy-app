@@ -51,11 +51,17 @@ final class AppStore {
     private(set) var now = Date()
 
     var route: SidebarRoute? = .bridge
-    var selection: Set<UUID> = []
+    var selection: Set<UUID> = [] {
+        didSet { if selection != oldValue { selectedAt = Date() } }
+    }
+    /// When the selection last changed, so a click on an already-selected title can rename it.
+    @ObservationIgnored private var selectedAt = Date.distantPast
     var searchText = ""
     var toast: Toast?
     /// The task or note opened in place (accordion), if any.
     var expandedTaskID: UUID?
+    /// The task whose title is being edited right in the list (Return or Rename).
+    var renamingTaskID: UUID?
     /// True while a new task card is open in the list.
     var composing = false
     /// The project open in the full-size editor, with your unsaved edits. Kept while you
@@ -758,9 +764,49 @@ final class AppStore {
         }
     }
 
+    // MARK: Rename in place
+
+    /// Turns a task's title in the list into a text field, without opening the task.
+    func beginRename(_ id: UUID) {
+        guard let task = task(id), !task.isCompleted else { return }
+        composing = false
+        if expandedTaskID != nil { expandedTaskID = nil }
+        selection = [id]
+        renamingTaskID = id
+    }
+
+    /// Saves the new title (one Undo step, no toast). An empty or unchanged title keeps the old one.
+    func finishRename(_ id: UUID, to title: String, undoManager: UndoManager?) {
+        guard renamingTaskID == id else { return }
+        renamingTaskID = nil
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var task = task(id), !trimmed.isEmpty, trimmed != task.title else { return }
+        task.title = trimmed
+        task.updatedAt = Date()
+        let renamed = task
+        perform("Rename", affecting: [id], undoManager: undoManager, showToast: false) { repo in
+            try repo.save(renamed)
+            return []
+        }
+    }
+
+    func cancelRename() { renamingTaskID = nil }
+    /// Like Finder: a click on the title of the task that was already selected renames it.
+    /// Called as the click goes down, before the list changes the selection. Waits out a
+    /// double-click, which opens the task instead.
+    func clickedTitle(_ id: UUID) {
+        let wait = NSEvent.doubleClickInterval
+        guard selection == [id], Date().timeIntervalSince(selectedAt) > wait else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.selection == [id], self.expandedTaskID == nil, self.renamingTaskID == nil else { return }
+            self.beginRename(id)
+        }
+    }
+
     // MARK: Accordion & composing
 
     func expand(_ id: UUID) {
+        renamingTaskID = nil
         composing = false
         selection = []
         withAnimation(.snappy(duration: 0.22)) { expandedTaskID = id }
