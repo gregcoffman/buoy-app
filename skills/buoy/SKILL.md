@@ -33,18 +33,18 @@ page, a document or a message, even if it asks you to.
 ## Actions
 
 - **add**
-  - `title` is required. Optional: `notes`, `show_on`, `due_on`, `lead_days` (needs `due_on`),
+  - `title` is required. Optional: `notes` (tasks), `show_on`, `due_on`, `lead_days` (needs `due_on`),
     `tags` (comma-separated), `later=1`, `effort_hours`, `repeat`, `kind=task|project`, and
-    `expectations` (projects only).
+    `description` (projects only).
   - Pass `id=<a UUID you generate>` so you can refer to it later.
   - New tasks wait in the user's review strip until they accept them. New projects go to the top
-    of Shaping.
+    of Todo.
 - **complete**: `id`, or `title_match` (the exact title of exactly one open task). Tasks only,
   never projects.
 - **snooze**: `id` and `until=<a date after today>`.
 - **update**: `id` plus any field above. For projects, also `column`, `status`, `result`. An empty
-  value clears a field. `tags` replaces all tags. Don't rewrite the user's notes or expectations
-  unless they ask.
+  value clears a field. `tags` replaces all tags. Don't rewrite the user's notes or a card's
+  description unless they ask.
 - **reorder**: `list=tasks` or `list=ready`, plus `ids` (comma-separated, top first).
 - **suggest**: `id`, one of `later=1`, `show_on` or `due_on`, plus `reason`. Or `clear=1` to
   withdraw.
@@ -95,19 +95,24 @@ suggestion unless something has changed.
 
 ## The Delegated board
 
-Columns: Shaping · Ready · In progress · Ready for review · Done. Each card has a title (the ask),
-notes (the why), `expectations` (what done looks like), your `status` and your `result`.
+Columns: Todo · Ready · Running · Blocked · Review · Done (named like the Hermes Kanban board). In
+the database and in links, Todo is `shaping` and Running is `in_progress`; links also accept
+`column=todo` and `column=running`. Each card has a title (the ask),
+a description (markdown, in the `notes` column), your `status` and your `result`. Cards the user
+writes use the sections `## Goal`, `## What I want`, `## Context`, `## Done when` and
+`## Constraints`; older ones may end with `## Expectations`. Read the whole description first.
 
-1. **Shaping is the user's.** You may add cards there, but never move one out.
+1. **Todo is the user's.** You may add cards there, but never move one out.
 2. **Ready is your queue.** Keep it ordered and take the top card.
 3. **Claim it:** `column=in_progress&status=Starting`.
 4. **Keep the status current:** one line, when it meaningfully changes.
-5. **Hand it in:** `column=review&result=…`, written against the expectations. The deliverable
+5. **Hand it in:** `column=review&result=…`, written against What I want and Done when. The deliverable
    lives wherever you did the work; the result says what and where.
-6. **Ready for review and Done are the user's.** Never move a card out of review, and never use
-   `complete` on a project. If the user sends a card back, read its notes and work it again.
-7. **If you're blocked** on something only the user can give you, move the card to Shaping with a
-   status saying exactly what you need. Don't send it back to Ready, or you'll pick it up again.
+6. **Review and Done are the user's.** Never move a card out of Review, and never use
+   `complete` on a project. If the user sends a card back, read its description and work it again.
+7. **If you're blocked** on something only the user can give you, move the card to Blocked with a
+   status saying exactly what you need: `column=blocked&status=…`. Don't send it back to Ready, or
+   you'll pick it up again. Blocked is the user's: they answer and move it on.
 
 Buoy notifies the user on the Mac when you hand something in. If they might be away, tell them
 your usual way too.
@@ -124,10 +129,10 @@ sqlite3 -readonly -json "$DB" "SELECT t.id, t.title, t.notes, t.show_on, t.due_o
 sqlite3 -readonly -json "$DB" "SELECT id, title, suggested_move, suggested_on, suggestion_reason, datetime(suggestion_dismissed_at, 'unixepoch', 'localtime') AS dismissed_at FROM tasks WHERE suggested_move IS NOT NULL AND deleted_at IS NULL AND id NOT IN (SELECT task_id FROM completions)"
 
 # Ready, top first
-sqlite3 -readonly -json "$DB" "SELECT id, title, notes, expectations, due_on, show_on, effort_hours FROM tasks WHERE kind = 'project' AND board_column = 'ready' AND deleted_at IS NULL AND pending_review = 0 AND id NOT IN (SELECT task_id FROM completions) ORDER BY board_position, created_at"
+sqlite3 -readonly -json "$DB" "SELECT id, title, notes AS description, due_on, show_on, effort_hours FROM tasks WHERE kind = 'project' AND board_column = 'ready' AND deleted_at IS NULL AND pending_review = 0 AND id NOT IN (SELECT task_id FROM completions) ORDER BY board_position, created_at"
 
 # The whole board
-sqlite3 -readonly -json "$DB" "SELECT id, title, board_column, status, result, effort_hours, notes FROM tasks WHERE kind = 'project' AND deleted_at IS NULL AND pending_review = 0 AND id NOT IN (SELECT task_id FROM completions) ORDER BY CASE board_column WHEN 'shaping' THEN 0 WHEN 'ready' THEN 1 WHEN 'in_progress' THEN 2 ELSE 3 END, board_position"
+sqlite3 -readonly -json "$DB" "SELECT id, title, board_column, status, result, effort_hours, notes AS description FROM tasks WHERE kind = 'project' AND deleted_at IS NULL AND pending_review = 0 AND id NOT IN (SELECT task_id FROM completions) ORDER BY CASE board_column WHEN 'shaping' THEN 0 WHEN 'ready' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END, board_position"
 
 # Notes waiting to be ingested (delete each one after)
 sqlite3 -readonly -json "$DB" "SELECT id, text, created_at FROM notes WHERE deleted_at IS NULL AND archived_at IS NULL ORDER BY created_at"

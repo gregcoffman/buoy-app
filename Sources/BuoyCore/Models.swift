@@ -14,14 +14,17 @@ public enum BoardColumn: String, Sendable, Hashable, CaseIterable {
     case shaping
     case ready
     case inProgress = "in_progress"
+    case blocked
     case review
 
     public var title: String {
         switch self {
-        case .shaping: "Shaping"
+        // Named like the Hermes Kanban board; the stored values stay as they were.
+        case .shaping: "Todo"
         case .ready: "Ready"
-        case .inProgress: "In progress"
-        case .review: "Ready for review"
+        case .inProgress: "Running"
+        case .blocked: "Blocked"
+        case .review: "Review"
         }
     }
 }
@@ -82,8 +85,6 @@ public struct BuoyTask: Identifiable, Hashable, Sendable {
     public var deletedAt: Date?
     /// Parked in Later: kept out of Today until you move it back, unless a deadline needs you.
     public var later: Bool
-    /// For projects: what done looks like, written by you for the agent.
-    public var expectations: String
     /// For projects: one line from the agent on where it's at ("Comparing three vendors").
     public var status: String
     /// For projects: the agent's description of what it delivered.
@@ -119,7 +120,6 @@ public struct BuoyTask: Identifiable, Hashable, Sendable {
         later: Bool = false,
         status: String = "",
         result: String = "",
-        expectations: String = "",
         effortHours: Double? = nil,
         agentRank: Double? = nil,
         suggestion: Suggestion? = nil
@@ -146,7 +146,6 @@ public struct BuoyTask: Identifiable, Hashable, Sendable {
         self.later = later
         self.status = status
         self.result = result
-        self.expectations = expectations
         self.effortHours = effortHours
         self.agentRank = agentRank
         self.suggestion = suggestion

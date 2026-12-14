@@ -14,7 +14,7 @@ help with my list without me giving up control of it:
 So Buoy grew a `buoy://` link scheme, a review gate for anything an agent adds, and the
 **Delegated** board. The rule throughout is that **the agent proposes and the person decides**:
 agent tasks wait to be accepted, suggestions wait to be accepted, finished work waits in
-Ready for review, and only the person moves work out of Shaping or into Done.
+Review, and only the person moves work out of Todo or Blocked, or into Done.
 
 This page is written for anyone who wants to do the same with their own agent. Every action and
 parameter is in [URL_SCHEME.md](../URL_SCHEME.md).
@@ -61,8 +61,9 @@ Some patterns worth trying. Pick the ones that fit you.
 - **Weekday morning:** estimate anything new, order the todo list and Ready, make up to three
   suggestions, and mention only what's waiting for review, anything blocked, and the top three
   tasks. Buoy already shows the rest.
-- **During the day:** small things you mention become tasks; bigger asks become Shaping cards with
-  the ask, the context and the expectations. The agent works the top Ready card, one at a time,
+- **During the day:** small things you mention become tasks; bigger asks become Todo cards with
+  the ask as the title and a description (goal, what to hand back, context, done when,
+  constraints). The agent works the top Ready card, one at a time,
   and tells you in its usual channel when it hands something in (Buoy's notification only reaches
   the Mac).
 - **Email triage:** an email that needs you to do something becomes a task, with its due date.

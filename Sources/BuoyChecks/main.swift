@@ -743,7 +743,7 @@ group("Projects") {
                            status: "Halfway", result: "Sent the report")
     let next = Recurrence.nextOccurrence(of: monthly, completedOn: today, now: now, calendar: calendar)
     expectEqual(next?.kind, .project)
-    expectEqual(next?.boardColumn, .shaping, "the next round starts in Shaping")
+    expectEqual(next?.boardColumn, .shaping, "the next round starts in Todo")
     check(next?.status == "" && next?.result == "", "the next round starts without last round's status or result")
 
     // Links.
@@ -767,7 +767,7 @@ group("Projects") {
         check(id == someIDForResult && result == "Wrote the plan", "complete with a result")
     } else { check(false, "complete with result") }
     if case .failure(let e) = parse("buoy://update?key=K&id=\(UUID().uuidString)&column=doing") {
-        expectEqual(e, .invalid("column", "doing (ready, in_progress or review)"))
+        expectEqual(e, .invalid("column", "doing (running, blocked or review)"))
     } else { check(false, "old column names rejected") }
     if case .success(let link) = parse("buoy://add?key=K&title=Plain"), case .add(let f, _) = link.command {
         check(f.kind == .task, "kind defaults to task")
@@ -923,21 +923,37 @@ group("Agent board") {
     let back = try storage.repository.loadAll().first { $0.id == done.id }
     check(back?.result == "Wrote the plan\nand sent it" && back?.boardColumn == .ready && back?.isCompleted == true, "result round-trips")
 
-    let briefed = BuoyTask(title: "Brief", kind: .project, expectations: "A one-page PDF\nin my inbox")
-    try storage.repository.save(briefed)
-    expectEqual(try storage.repository.loadAll().first { $0.id == briefed.id }?.expectations, "A one-page PDF\nin my inbox", "expectations round-trip")
-    let weekly = BuoyTask(title: "Weekly", dueOn: LocalDate(iso: "2026-10-01"), recurrence: RecurrenceRule(unit: .week), kind: .project, expectations: "Same as last week")
-    expectEqual(Recurrence.nextOccurrence(of: weekly, completedOn: LocalDate(iso: "2026-10-01")!)?.expectations, "Same as last week", "the next round keeps the brief")
+    let weekly = BuoyTask(title: "Weekly", notes: "## Goal\nSame as last week", dueOn: LocalDate(iso: "2026-10-01"), recurrence: RecurrenceRule(unit: .week), kind: .project)
+    expectEqual(Recurrence.nextOccurrence(of: weekly, completedOn: LocalDate(iso: "2026-10-01")!)?.notes, "## Goal\nSame as last week", "the next round keeps the description")
 
     func parse(_ s: String) -> Result<AgentLink, AgentLinkError> { AgentLink.parse(URL(string: s)!) }
-    if case .success(let link) = parse("buoy://add?key=K&title=X&kind=project&expectations=A%20PDF"), case .add(let f, _) = link.command {
-        expectEqual(f.expectations, "A PDF", "add with expectations")
-    } else { check(false, "add with expectations") }
-    if case .failure(let e) = parse("buoy://add?key=K&title=X&expectations=A%20PDF") { expectEqual(e, .invalid("expectations", "only for kind=project")) }
-    else { check(false, "expectations need kind=project") }
-    if case .success(let link) = parse("buoy://update?key=K&id=\(UUID().uuidString)&expectations=Two%20pages"), case .update(_, let ch) = link.command {
-        expectEqual(ch.applied(to: BuoyTask(title: "P", kind: .project)).expectations, "Two pages", "update expectations")
-    } else { check(false, "update expectations") }
+    func added(_ s: String) -> AgentTaskFields? {
+        if case .success(let link) = parse(s), case .add(let f, _) = link.command { return f }
+        return nil
+    }
+    func updated(_ s: String, _ task: BuoyTask) -> BuoyTask? {
+        if case .success(let link) = parse(s), case .update(_, let ch) = link.command { return ch.applied(to: task) }
+        return nil
+    }
+    let id = UUID().uuidString
+    expectEqual(added("buoy://add?key=K&title=X&kind=project&description=%23%23%20Goal%0AShip%20it")?.notes, "## Goal\nShip it", "add with description")
+    expectEqual(added("buoy://add?key=K&title=X&kind=project&expectations=A%20PDF")?.notes, "## Expectations\nA PDF", "old expectations fold into the description")
+    expectEqual(added("buoy://add?key=K&title=X&kind=project&notes=Why&expectations=A%20PDF")?.notes, "Why\n\n## Expectations\nA PDF", "notes, then expectations")
+    expectEqual(added("buoy://add?key=K&title=X&kind=project&description=D&notes=N&expectations=E")?.notes, "D\n\nN\n\n## Expectations\nE", "description, notes, expectations, in that order")
+    expectEqual(added("buoy://add?key=K&title=X&notes=Milk")?.notes, "Milk", "a task's notes are untouched")
+    for name in ["description", "expectations"] {
+        if case .failure(let e) = parse("buoy://add?key=K&title=X&\(name)=A") { expectEqual(e, .invalid(name, "only for kind=project")) }
+        else { check(false, "\(name) needs kind=project") }
+    }
+    let card = BuoyTask(title: "P", notes: "Why it matters\n\n## Expectations\nOne page", kind: .project)
+    expectEqual(updated("buoy://update?key=K&id=\(id)&description=All%20new", card)?.notes, "All new", "description replaces the whole thing")
+    expectEqual(updated("buoy://update?key=K&id=\(id)&expectations=Two%20pages", card)?.notes, "Why it matters\n\n## Expectations\nTwo pages", "expectations replaces its section")
+    expectEqual(updated("buoy://update?key=K&id=\(id)&notes=New%20why", card)?.notes, "New why\n\n## Expectations\nOne page", "old-style notes keep the expectations")
+    expectEqual(updated("buoy://update?key=K&id=\(id)&expectations=", card)?.notes, "Why it matters", "empty expectations removes the section")
+    expectEqual(updated("buoy://update?key=K&id=\(id)&expectations=Slides", BuoyTask(title: "P", notes: "## Goal\nX", kind: .project))?.notes,
+                "## Goal\nX\n\n## Expectations\nSlides", "expectations added when there were none")
+    expectEqual(updated("buoy://update?key=K&id=\(id)&kind=project&description=Brief", BuoyTask(title: "T", notes: "old"))?.notes, "Brief", "a task delegated by link takes the description")
+    expectEqual(updated("buoy://update?key=K&id=\(id)&notes=Plain", BuoyTask(title: "T", notes: "## Expectations\nkept?"))?.notes, "Plain", "a task's notes are replaced as before")
 
     // Ready for review.
     if case .success(let link) = parse("buoy://update?key=K&id=\(UUID().uuidString)&column=review&result=Sent%20it"),
@@ -945,8 +961,14 @@ group("Agent board") {
         let t = ch.applied(to: BuoyTask(title: "P", kind: .project, boardColumn: .inProgress))
         check(t.boardColumn == .review && t.result == "Sent it", "hand in for review with a result")
     } else { check(false, "column=review parses") }
-    expectEqual(BoardColumn.review.title, "Ready for review")
-    expectEqual(BoardColumn.allCases, [.shaping, .ready, .inProgress, .review], "review sits between In progress and Done")
+    // Named like the Hermes Kanban board; stored values unchanged.
+    expectEqual(BoardColumn.allCases.map(\.title), ["Todo", "Ready", "Running", "Blocked", "Review"], "Hermes Kanban names, in its order")
+    expectEqual(BoardColumn.allCases.map(\.rawValue), ["shaping", "ready", "in_progress", "blocked", "review"], "stored values")
+    for (value, column) in [("todo", BoardColumn.shaping), ("running", .inProgress), ("blocked", .blocked), ("in_progress", .inProgress), ("Running", .inProgress)] {
+        if case .success(let link) = parse("buoy://update?key=K&id=\(UUID().uuidString)&column=\(value)&status=x"),
+           case .update(_, let ch) = link.command { expectEqual(ch.column, column, "column=\(value)") }
+        else { check(false, "column=\(value) parses") }
+    }
 }
 
 group("Level of effort") {
@@ -1161,6 +1183,126 @@ group("Repeat links") {
         if case .failure(.invalid(let p, _)) = parse("buoy://add?key=K&title=X&repeat=\(bad)") { expectEqual(p, "repeat", bad) }
         else { check(false, "repeat=\(bad) rejected") }
     }
+}
+
+// MARK: - Delegated card description (1.1)
+
+group("Description template") {
+    let t = Brief.template
+    check(t.hasPrefix("## Goal\nWhy this matters and what it should achieve.\n\n## What I want\n"), "template starts with Goal")
+    check(t.hasSuffix("## Constraints\nWhat not to do, deadlines, who must approve."), "template ends with Constraints")
+    expectEqual(Brief.removingUntouchedPrompts(t), "", "an untouched template saves empty")
+    let filled = t.replacingOccurrences(of: "Why this matters and what it should achieve.", with: "Cut costs 10%.")
+    expectEqual(Brief.removingUntouchedPrompts(filled), "## Goal\nCut costs 10%.", "only the sections you wrote stay")
+    let added = t.replacingOccurrences(of: "How I'll know it's finished.", with: "How I'll know it's finished.\nA signed PDF.")
+    expectEqual(Brief.removingUntouchedPrompts(added), "## Done when\nA signed PDF.", "a prompt you wrote under loses just the prompt line")
+    let mine = "Intro line\n\n## Goal\nWhy this matters and what it should achieve.\n\n## Notes from me\nKeep this\n\n## Context\nSee https://example.com"
+    expectEqual(Brief.removingUntouchedPrompts(mine), "Intro line\n\n## Notes from me\nKeep this\n\n## Context\nSee https://example.com",
+                "your own text and headings are untouched")
+    expectEqual(Brief.removingUntouchedPrompts("No headings at all\n"), "No headings at all", "plain text is kept")
+    expectEqual(Brief.splittingExpectations("A\n\n## Expectations\nB").expectations, "B", "finds the expectations section")
+    check(Brief.splittingExpectations("## Expectations\nB\n\n## Later\nC").expectations == nil, "only a closing expectations section counts")
+}
+
+group("Migration v12: one description") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("buoy-v12-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let rows: [(String, String, String, String)] = [
+        // title, kind, notes, expectations
+        ("both", "project", "Why: the board asked\nSee the doc", "A one-page PDF\nin my inbox"),
+        ("expectations only", "project", "", "Slides"),
+        ("notes only", "project", "Just context", ""),
+        ("neither", "project", "", ""),
+        ("trailing space", "project", "Why\n\n  \n", "Done when sent\n"),
+        ("whitespace expectations", "project", "Keep me", "  \n"),
+        ("once a project, now a task", "task", "Buy bulbs", "Receipt"),
+        ("plain task", "task", "Milk\n", ""),
+        ("done", "project", "Old why", "Old expectation"),
+        ("deleted", "project", "", "Gone but kept"),
+    ]
+    var ids: [String: UUID] = [:]
+    do {
+        let v11 = try Database(path: dir.appendingPathComponent("Buoy.sqlite").path)
+        for m in Migrations.all where m.version <= 11 { try v11.execute(m.sql) }
+        try v11.setUserVersion(11)
+        for (title, kind, notes, expectations) in rows {
+            let id = UUID(); ids[title] = id
+            try v11.run("INSERT INTO tasks (id, title, notes, expectations, kind, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, 0, 5, ?)",
+                        id, title, notes, expectations, kind, title == "deleted" ? Date(timeIntervalSince1970: 9) : nil)
+        }
+        try v11.run("INSERT INTO completions (id, task_id, completed_at) VALUES (?, ?, 7)", UUID(), ids["done"]!)
+    }
+    let storage = try Storage(directory: dir)
+    expectEqual(storage.db.userVersion, Migrations.latestVersion)
+    let backups = (try? FileManager.default.contentsOfDirectory(atPath: storage.backupsDirectory.path)) ?? []
+    check(backups.contains { $0.hasPrefix("Buoy-before-migration-v11-to-") }, "backup before folding expectations: \(backups)")
+    func notes(_ title: String) -> String? {
+        try? storage.db.query("SELECT notes FROM tasks WHERE id = ?", ids[title]!).first?.string("notes")
+    }
+    expectEqual(notes("both"), "Why: the board asked\nSee the doc\n\n## Expectations\nA one-page PDF\nin my inbox", "notes first, then expectations")
+    expectEqual(notes("expectations only"), "## Expectations\nSlides", "expectations alone")
+    expectEqual(notes("notes only"), "Just context", "notes alone are untouched")
+    expectEqual(notes("neither"), "", "empty stays empty")
+    expectEqual(notes("trailing space"), "Why\n\n## Expectations\nDone when sent", "trailing blank lines don't pile up")
+    expectEqual(notes("whitespace expectations"), "Keep me", "blank expectations add nothing")
+    expectEqual(notes("once a project, now a task"), "Buy bulbs\n\n## Expectations\nReceipt", "hidden expectations on a task aren't lost")
+    expectEqual(notes("plain task"), "Milk\n", "a to-do's notes are byte-for-byte the same")
+    expectEqual(notes("done"), "Old why\n\n## Expectations\nOld expectation", "done cards are folded too")
+    expectEqual(notes("deleted"), "## Expectations\nGone but kept", "deleted cards are folded too")
+    let leftover = try storage.db.query("SELECT count(*) AS n FROM tasks WHERE expectations <> ''").first?.int("n")
+    expectEqual(leftover, 0, "the old column is empty")
+    let touched = try storage.db.query("SELECT count(*) AS n FROM tasks WHERE updated_at <> 5").first?.int("n")
+    expectEqual(touched, 0, "updated_at is left alone")
+    expectEqual(try storage.db.query("SELECT count(*) AS n FROM tasks").first?.int("n"), rows.count, "every row is still there")
+    // The backup still has the old layout.
+    if let name = backups.first(where: { $0.hasPrefix("Buoy-before-migration-v11-to-") }) {
+        let old = try Database(path: storage.backupsDirectory.appendingPathComponent(name).path)
+        expectEqual(old.userVersion, 11, "the backup is the v11 database")
+        expectEqual(try old.query("SELECT expectations FROM tasks WHERE id = ?", ids["both"]!).first?.string("expectations"),
+                    "A one-page PDF\nin my inbox", "the backup keeps the old expectations")
+    }
+}
+
+group("Migration v13: Blocked column") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("buoy-v13-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let rows: [(String, String, String, String)] = [
+        // title, kind, column, status
+        ("waiting on me", "project", "shaping", "Which account should I use?"),
+        ("plain todo", "project", "shaping", ""),
+        ("blank status", "project", "shaping", "  \n"),
+        ("running", "project", "in_progress", "Reading the docs"),
+        ("a to-do", "task", "shaping", "stray"),
+    ]
+    var ids: [String: UUID] = [:]
+    do {
+        let v12 = try Database(path: dir.appendingPathComponent("Buoy.sqlite").path)
+        for m in Migrations.all where m.version <= 12 { try v12.execute(m.sql) }
+        try v12.setUserVersion(12)
+        for (title, kind, column, status) in rows {
+            let id = UUID(); ids[title] = id
+            try v12.run("INSERT INTO tasks (id, title, kind, board_column, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 5)",
+                        id, title, kind, column, status)
+        }
+    }
+    let storage = try Storage(directory: dir)
+    expectEqual(storage.db.userVersion, Migrations.latestVersion)
+    func column(_ title: String) -> String? {
+        try? storage.db.query("SELECT board_column FROM tasks WHERE id = ?", ids[title]!).first?.string("board_column")
+    }
+    expectEqual(column("waiting on me"), "blocked", "a card the agent sent back with a question is Blocked")
+    expectEqual(column("plain todo"), "shaping", "an ordinary Todo card stays")
+    expectEqual(column("blank status"), "shaping", "a blank status isn't a question")
+    expectEqual(column("running"), "in_progress", "other columns stay")
+    expectEqual(column("a to-do"), "shaping", "to-dos aren't on the board")
+    let loaded = try storage.repository.loadAll()
+    check(loaded.first { $0.id == ids["waiting on me"] }?.boardColumn == .blocked, "loads as Blocked")
+    let touched = try storage.db.query("SELECT count(*) AS n FROM tasks WHERE updated_at <> 5").first?.int("n")
+    expectEqual(touched, 0, "updated_at is left alone")
+    let backups = (try? FileManager.default.contentsOfDirectory(atPath: storage.backupsDirectory.path)) ?? []
+    check(backups.contains { $0.hasPrefix("Buoy-before-migration-v12-to-") }, "backup first: \(backups)")
 }
 
 // MARK: - Report

@@ -7,7 +7,7 @@ A local-first macOS task manager built around **when tasks surface**, not how th
 **[Download for Mac](https://github.com/gregcoffman/buoy-app/releases/latest/download/Buoy.zip)** (macOS 14+, Apple silicon and Intel) · **[Guide](https://gregcoffman.github.io/buoy-app/)**
 
 Buoy isn't notarized by Apple, so the first time you open it macOS will stop it: go to System Settings ▸ Privacy & Security and click **Open Anyway**. Or build it yourself (below).
-See [docs/PRD.md](docs/PRD.md) for the product requirements.
+See [docs/PRD.md](docs/PRD.md) for the product requirements. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Build & run
 
@@ -31,7 +31,7 @@ You can also open `Package.swift` in Xcode.
 - **Logbook**: completed tasks, including each completed occurrence of a repeating task.
 - **Notes**: plain-text thoughts that aren't tasks, waiting to be copied somewhere else (Obsidian, an email, a doc). Start a ⌃Space line with `>` to save a note, or press ⌥⌘N. Notes have no dates or tags: `#work` stays plain text, so it becomes a tag wherever you paste it. **Copy** puts a note on the clipboard exactly as typed. **Copy All & Archive** copies every waiting note, separated by blank lines, and archives them. Archived notes are kept and searchable, and can be moved back or copied again.
 - **Convert** by right-clicking: a task's **Convert to Note** keeps its title and notes (tags come along as `#tags`, dates and repeats are dropped); a note's **Convert to Task** makes the first line the title and the rest its notes, as an undated task in Today. Both undo in one step.
-- **Delegated**: one board that hands work to your agent, **Shaping · Ready · In progress · Ready for review · Done**. Open a card to write its brief on a full-size page: the ask, **Why / context** and **Delivery expectations**, with Save and Cancel. Drag it to Ready when it's ready; the agent orders Ready, takes it from the top, shows a one-line status while it works, and hands it in to Ready for review with a description of what it delivered. Only you move cards out of Shaping and out of review (to Done, or back). Drag cards to order them. A project with a Show On or Due date also shows up in Today and Upcoming when it's time; undated ones stay on the board. Right-click a task ▸ **Delegate**, or a project ▸ **Convert to Task**.
+- **Delegated**: one board that hands work to your agent, with the Hermes Kanban columns: **Todo · Ready · Running · Blocked · Review · Done**. Open a card to write its brief on a full-size page: the ask as its title and one markdown **Description**, with Save and Cancel. A card you create starts with a template (Goal, What I want, Context, Done when, Constraints); prompts you don't write over are dropped when you save. Drag it to Ready when it's ready; the agent orders Ready, takes it from the top, shows a one-line status while it works, and hands it in to Review with a description of what it delivered. If it needs something from you, it moves the card to Blocked saying what. Only you move cards out of Todo, Blocked and Review (to Done, or back). Drag cards to order them. A project with a Show On or Due date also shows up in Today and Upcoming when it's time; undated ones stay on the board. Right-click a task ▸ **Delegate**, or a project ▸ **Convert to Task**.
 - **Level of effort**: any task or project can carry a rough estimate in hours, usually from your agent. It stays quiet: a grey "~2h" on board cards, and an Effort chip when a task is open.
 - **Suggestions**: your agent can suggest parking a task in Later or giving it a Show On or due date, with a one-line reason. They wait at the top of Today ("Your agent suggests") until you click Accept or Dismiss.
 - **Agent order**: your agent can put your todo list in order (Today follows it; anything new sits on top until it orders again) and the Ready column, separately. Each reorder can be undone from the message that appears.
@@ -108,7 +108,7 @@ An agent can add, complete, snooze, update and delete tasks and projects, and sa
 
 - Every link needs the key from **Settings ▸ Agent**; anything else is ignored and logged.
 - Agent tasks wait at the top of Today for you to **Accept** or **Dismiss** (turn this off in Settings ▸ Agent).
-- It can estimate effort, order your todo list and the Ready column, and hand finished projects in to **Ready for review**; only you move them to Done.
+- It can estimate effort, order your todo list and the Ready column, and hand finished projects in to **Review**; only you move them to Done.
 - Anything an agent adds is marked with a small sparkle. Anything it deletes can be restored for 30 days (Settings ▸ Agent).
 
 Buoy has no AI inside: you bring your own agent (Claude Code, Hermes, or a script), running on the same Mac. [skills/buoy/SKILL.md](skills/buoy/SKILL.md) is a ready-made skill that teaches it Buoy, and [docs/USING_AN_AGENT.md](docs/USING_AN_AGENT.md) covers setup, safety, and why Buoy has these features (a personal agent built on Hermes was the use case). [URL_SCHEME.md](URL_SCHEME.md) lists every action and parameter, with Terminal examples to try each one.

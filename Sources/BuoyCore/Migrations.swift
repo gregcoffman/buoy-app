@@ -130,6 +130,29 @@ public enum Migrations {
             ALTER TABLE tasks ADD COLUMN suggested_at REAL;
             ALTER TABLE tasks ADD COLUMN suggestion_dismissed_at REAL;
             """),
+        // A delegated card is a title and one Description (in `notes`), like a Kanban card.
+        // Expectations move into the description as a closing "## Expectations" section, then
+        // the old column is left empty (kept, never dropped). Nothing else changes, not even
+        // updated_at. Brief.combined does the same join for links. The backup taken before
+        // migrating holds the old layout.
+        Migration(version: 12, name: "One description for delegated cards", sql: """
+            UPDATE tasks SET notes = CASE
+                    WHEN rtrim(notes, char(32, 9, 10, 13)) = ''
+                        THEN '## Expectations' || char(10) || rtrim(expectations, char(32, 9, 10, 13))
+                    ELSE rtrim(notes, char(32, 9, 10, 13)) || char(10) || char(10)
+                        || '## Expectations' || char(10) || rtrim(expectations, char(32, 9, 10, 13))
+                END
+                WHERE trim(expectations, char(32, 9, 10, 13)) <> '';
+            UPDATE tasks SET expectations = '' WHERE expectations <> '';
+            """),
+        // A Blocked column, like the Hermes Kanban board. Agents used to send a blocked card
+        // back to Shaping (now Todo) with a status saying what they need: those cards move to
+        // Blocked. Nothing else changes, not even updated_at.
+        Migration(version: 13, name: "Blocked column", sql: """
+            UPDATE tasks SET board_column = 'blocked'
+                WHERE kind = 'project' AND board_column = 'shaping'
+                  AND trim(status, char(32, 9, 10, 13)) <> '';
+            """),
     ]
 
     public static var latestVersion: Int { all.map(\.version).max() ?? 0 }

@@ -295,7 +295,7 @@ final class AppStore {
     func add(_ entry: ParsedEntry, notes: String = "", undoManager: UndoManager? = nil, select: Bool = false,
              id: UUID = UUID(), source: ItemSource = .user, pendingReview: Bool = false,
              kind: TaskKind = .task, column: BoardColumn = .shaping, position: BoardPlacement = .top,
-             expectations: String = "", effortHours: Double? = nil) -> BuoyTask? {
+             effortHours: Double? = nil) -> BuoyTask? {
         let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
         var rule = entry.recurrence
@@ -308,7 +308,6 @@ final class AppStore {
                             recurrence: rule, tags: entry.tags, createdAt: Date(), source: source, pendingReview: pendingReview,
                             kind: kind, boardColumn: column, boardPosition: boardPosition(column, position))
         task.later = entry.later
-        task.expectations = expectations.trimmingCharacters(in: .whitespacesAndNewlines)
         task.effortHours = effortHours
         markAdded([task.id])
         perform("Add Task", affecting: [], undoManager: undoManager, showToast: false) { repo in
@@ -503,13 +502,14 @@ final class AppStore {
         return Board.position(at: placement == .top ? 0 : items.count, in: items)
     }
 
-    /// The board's New Project button / ⌘N on Projects: a blank brief in the editor.
+    /// The board's New Project button / ⌘N on Projects: a new card in the editor, its
+    /// Description started from the template (cards agents add never get it).
     func startProject() {
         route = .projects
         searchText = ""
         searching = false
         collapse(reselect: false)
-        projectDraft = ProjectDraft(task: BuoyTask(title: "", kind: .project), isNew: true)
+        projectDraft = ProjectDraft(task: BuoyTask(title: "", notes: Brief.template, kind: .project), isNew: true)
     }
 
     /// Opens a project in the full-size editor.
@@ -520,21 +520,22 @@ final class AppStore {
     }
 
     /// Save in the project editor. Only your fields are written, so anything the agent
-    /// changed meanwhile (its status, result or column) is kept.
+    /// changed meanwhile (its status, result or column) is kept. Template prompts you didn't
+    /// write over are left out of the description.
     @discardableResult
     func saveProjectDraft(undoManager: UndoManager?) -> Bool {
         guard let draft = projectDraft else { return false }
-        let d = draft.task
+        var d = draft.task
+        d.notes = Brief.removingUntouchedPrompts(d.notes)
         guard !d.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         if draft.isNew {
             let entry = ParsedEntry(title: d.title, showOn: d.showOn, dueOn: d.dueOn, leadDays: d.leadDays, tags: d.tags)
             guard add(entry, notes: d.notes, undoManager: undoManager, kind: .project, column: .shaping,
-                      position: .top, expectations: d.expectations, effortHours: d.effortHours) != nil else { return false }
-            present(Toast(message: "Added to Shaping", undo: nil))
+                      position: .top, effortHours: d.effortHours) != nil else { return false }
+            present(Toast(message: "Added to Todo", undo: nil))
         } else if var current = task(d.id) {
             current.title = d.title.trimmingCharacters(in: .whitespacesAndNewlines)
             current.notes = d.notes
-            current.expectations = d.expectations
             current.showOn = d.showOn
             current.dueOn = d.dueOn
             current.leadDays = d.leadDays
@@ -558,8 +559,9 @@ final class AppStore {
         moved.boardColumn = column
         moved.boardPosition = Board.position(at: index, in: Board.column(column, of: tasks).filter { $0.id != id })
         moved.updatedAt = Date()
-        // Moving a card out of Shaping answers whatever the agent was blocked on.
-        if project.boardColumn == .shaping && column != .shaping { moved.status = "" }
+        // Moving a card out of Blocked (or Todo, where agents used to send it) answers
+        // whatever the agent was blocked on.
+        if [.shaping, .blocked].contains(project.boardColumn) && column != project.boardColumn { moved.status = "" }
         if project.isCompleted {
             // Out of Done: back on the board where you dropped it.
             moved.completion = nil
@@ -607,7 +609,9 @@ final class AppStore {
         }
     }
 
-    /// Task ⇄ project. A new project goes to the top of Shaping; everything else carries over.
+    /// Task ⇄ project. A new project goes to the top of Todo; everything else carries over.
+    /// A task's notes become the project's description, or the template if it had none; going
+    /// back to a task drops any template prompts still unanswered.
     func convertKind(_ ids: [UUID], to kind: TaskKind, undoManager: UndoManager?) {
         let targets = ids.compactMap(task).filter { $0.kind != kind && !$0.isCompleted }
         guard !targets.isEmpty else { return }
@@ -617,9 +621,12 @@ final class AppStore {
             var c = t
             c.kind = kind
             if kind == .project {
+                if c.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { c.notes = Brief.template }
                 c.boardColumn = .shaping
                 c.boardPosition = top
                 top -= 1
+            } else {
+                c.notes = Brief.removingUntouchedPrompts(c.notes)
             }
             c.updatedAt = Date()
             return c
@@ -687,7 +694,7 @@ final class AppStore {
         guard !targets.isEmpty else { return }
         if let open = expandedTaskID, ids.contains(open) { expandedTaskID = nil }
         let accepted = targets.map { var t = $0; t.pendingReview = false; t.updatedAt = Date(); return t }
-        // "Accepted, now in Upcoming · rises Thu", "Accepted, now on the board in Shaping"
+        // "Accepted, now in Upcoming · rises Thu", "Accepted, now on the board in Todo"
         let label = accepted.count == 1
             ? (accepted[0].staysOnBoard ? "Accepted, now on the board in \(accepted[0].boardColumn.title)"
                                         : placementSummary(for: accepted[0], verb: "Accepted, now in"))

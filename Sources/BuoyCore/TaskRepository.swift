@@ -61,7 +61,6 @@ public final class TaskRepository {
                 later: (row.int("later") ?? 0) != 0,
                 status: row.string("status") ?? "",
                 result: row.string("result") ?? "",
-                expectations: row.string("expectations") ?? "",
                 effortHours: row.double("effort_hours"),
                 agentRank: row.double("agent_rank"),
                 suggestion: Self.suggestion(row)
@@ -120,10 +119,10 @@ public final class TaskRepository {
         try db.run("""
             INSERT INTO tasks (id, title, notes, show_on, due_on, lead_days, snoozed_until, surfaced_at,
                                recurrence_rule_id, created_at, updated_at, source, pending_review,
-                               kind, board_column, board_position, deleted_at, later, status, result, expectations,
+                               kind, board_column, board_position, deleted_at, later, status, result,
                                effort_hours, agent_rank,
                                suggested_move, suggested_on, suggestion_reason, suggested_at, suggestion_dismissed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title, notes = excluded.notes, show_on = excluded.show_on,
                 due_on = excluded.due_on, lead_days = excluded.lead_days,
@@ -132,7 +131,7 @@ public final class TaskRepository {
                 pending_review = excluded.pending_review, kind = excluded.kind,
                 board_column = excluded.board_column, board_position = excluded.board_position,
                 deleted_at = excluded.deleted_at, later = excluded.later,
-                status = excluded.status, result = excluded.result, expectations = excluded.expectations,
+                status = excluded.status, result = excluded.result,
                 effort_hours = excluded.effort_hours, agent_rank = excluded.agent_rank,
                 suggested_move = excluded.suggested_move, suggested_on = excluded.suggested_on,
                 suggestion_reason = excluded.suggestion_reason, suggested_at = excluded.suggested_at,
@@ -141,7 +140,7 @@ public final class TaskRepository {
             task.id, task.title, task.notes, task.showOn, task.dueOn, task.leadDays,
             task.snoozedUntil, task.surfacedAt, task.recurrence?.id, task.createdAt, task.updatedAt, task.source.rawValue,
             task.pendingReview ? 1 : 0, task.kind.rawValue, task.boardColumn.rawValue, task.boardPosition,
-            task.deletedAt, task.later ? 1 : 0, task.status, task.result, task.expectations,
+            task.deletedAt, task.later ? 1 : 0, task.status, task.result,
             task.effortHours, task.agentRank,
             Self.moveName(task.suggestion?.move), Self.moveDay(task.suggestion?.move), task.suggestion?.reason ?? "",
             task.suggestion?.createdAt, task.suggestion?.dismissedAt)

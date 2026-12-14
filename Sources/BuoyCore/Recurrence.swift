@@ -36,7 +36,6 @@ public enum Recurrence {
             kind: task.kind,
             boardPosition: task.boardPosition,
             later: task.later,
-            expectations: task.expectations,
             effortHours: task.effortHours
         )
     }

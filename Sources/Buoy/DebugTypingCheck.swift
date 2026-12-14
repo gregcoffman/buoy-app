@@ -6,7 +6,7 @@ import SwiftUI
 /// Development aid: `BUOY_SNAPSHOT_DIR=<dir> BUOY_SNAPSHOT_TYPING=1 BUOY_DATA_DIR=<scratch> swift run Buoy`
 /// (or `BUOY_SNAPSHOT_TYPING=1100x820` for a window size). Check the exit status too: a crash
 /// after the last line of output is still a failure.
-/// opens a Delegated card and types into "Why / context" and "Delivery expectations" with real key
+/// opens a Delegated card and types into its Description with real key
 /// events: long paragraphs, quotes and dashes, line breaks, a link, arrow-key edits in the middle,
 /// bursts with no pause, and an accent composed the way input methods do it. After every key it
 /// checks the text, the cursor, the saved draft, the wrap width and the styling, prints what it
@@ -34,10 +34,10 @@ enum DebugTypingCheck {
                 a.convert(NSPoint.zero, to: nil).y > b.convert(NSPoint.zero, to: nil).y
             }
             print("TYPE card=\(card.title) editors=\(editors.count) window=\(Int(window.frame.width))")
-            guard editors.count >= 2 else { NSApp.terminate(nil); return }
+            guard !editors.isEmpty else { NSApp.terminate(nil); return }
             snapshot(window, out.appendingPathComponent("typing-0-open.png"))
 
-            let fields: [(String, WritableKeyPath<BuoyTask, String>)] = [("why", \.notes), ("expect", \.expectations)]
+            let fields: [(String, WritableKeyPath<BuoyTask, String>)] = [("description", \.notes)]
             var problems = 0
             for (index, (name, key)) in fields.enumerated() {
                 let view = editors[index]
@@ -46,10 +46,10 @@ enum DebugTypingCheck {
                 problems += await checker.script()
                 snapshot(window, out.appendingPathComponent("typing-\(index + 1)-\(name).png"))
             }
-            // Scroll back up so both boxes are in one picture.
+            // Scroll back up for a picture of the whole card.
             if let scroll = editors[0].enclosingScrollView { scroll.contentView.scroll(to: .zero) }
             try? await Task.sleep(for: .seconds(0.5))
-            snapshot(window, out.appendingPathComponent("typing-3-both.png"))
+            snapshot(window, out.appendingPathComponent("typing-2-whole.png"))
             print("TYPE DONE problems=\(problems)")
             store.projectDraft = nil // Cancel: nothing is written.
             try? await Task.sleep(for: .seconds(0.3))

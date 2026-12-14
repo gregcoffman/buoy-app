@@ -57,18 +57,38 @@ INSERT INTO tasks (id,title,notes,due_on,lead_days,created_at,updated_at,later) 
   ('$L_BREAD','Learn to make sourdough','',NULL,0,$(ago 3),$(ago 3),1),
   ('$L_SHELF','Reorganize the bookshelf','',NULL,0,$(ago 6),$(ago 6),1),
   ('$L_BIKE','Tune up the bike before spring','','2027-03-15',7,$(ago 14),$(ago 14),1);
-INSERT INTO tasks (id,title,notes,due_on,lead_days,created_at,updated_at,kind,board_column,board_position,source,status,result,expectations) VALUES
-  ('$P_KITCHEN','Kitchen remodel','Get three quotes.',NULL,0,$(ago 20),$(ago 20),'project','shaping',1,'user','','',''),
-  ('$P_TEAM','Plan the team offsite','','$(d +12)',7,$(ago 9),$(ago 9),'project','shaping',2,'user','','',''),
-  ('$P_BEDS','Redo the garden beds','',NULL,0,$(ago 30),$(ago 30),'project','shaping',3,'user','','',''),
-  ('$P_KIDS','Passports for the kids','Waiting on photos.','2026-12-15',30,$(ago 12),$(ago 12),'project','shaping',4,'user','','',''),
-  ('$P_PHOTOS','Digitize old photos','',NULL,0,$(ago 50),$(ago 50),'project','shaping',5,'agent','','',''),
-  ('$P_REFI','Compare mortgage refinance offers','Our rate is 6.1%. Look at the three banks we already use; I want a one-page comparison.','2026-11-30',14,$(ago 60),$(ago 60),'project','ready',1,'user','','','One page: each offer''s rate, fees and break-even month in a table, then your recommendation in two sentences. Save it to Documents/Finance.'),
-  ('$P_SWIFT','Summarize Swift concurrency changes','For the team wiki. Notes at swift.org/documentation',NULL,0,$(ago 40),$(ago 40),'project','ready',2,'user','','',''),
-  ('$P_ROADMAP','Draft the Q4 roadmap','Leadership reviews it on the 3rd. Last quarter''s roadmap is in the same folder; keep the same four sections. Mobile is out of scope this time.','$(d +5)',3,$(ago 7),$(ago 7),'project','in_progress',1,'user','Drafting section 2 of 4','','A draft in the shared doc, two pages at most, with one line per initiative: the goal, the owner and the rough size. End with three open questions for me. I will judge it on whether I could present it as is.'),
-  ('$P_LAPTOP','Research laptop options for Sam','Budget around \$1,500; mostly photo editing.',NULL,0,$(ago 10),$(ago 10),'project','in_progress',2,'user','Comparing three models','',''),
-  ('$P_GARAGE','Find a garage organizer','',NULL,0,$(ago 15),$(ago 1),'project','in_progress',3,'user','','',''),
-  ('$P_SITE','Launch the family website','',NULL,0,$(ago 30),$(ago 1),'project','in_progress',0,'user','','Published the site and sent everyone the link. Photos from the reunion are on the Gallery page.','');
+INSERT INTO tasks (id,title,notes,due_on,lead_days,created_at,updated_at,kind,board_column,board_position,source,status,result) VALUES
+  ('$P_KITCHEN','Kitchen remodel','Get three quotes.',NULL,0,$(ago 20),$(ago 20),'project','shaping',1,'user','',''),
+  ('$P_TEAM','Plan the team offsite','','$(d +12)',7,$(ago 9),$(ago 9),'project','shaping',2,'user','',''),
+  ('$P_BEDS','Redo the garden beds','',NULL,0,$(ago 30),$(ago 30),'project','shaping',3,'user','',''),
+  ('$P_KIDS','Passports for the kids','Waiting on photos.','2026-12-15',30,$(ago 12),$(ago 12),'project','blocked',1,'user','Need the kids'' new photos before I can fill in the forms',''),
+  ('$P_PHOTOS','Digitize old photos','',NULL,0,$(ago 50),$(ago 50),'project','shaping',5,'agent','',''),
+  ('$P_REFI','Compare mortgage refinance offers','## Goal
+Our rate is 6.1%. Find out whether refinancing is worth it.
+
+## What I want
+One page: each offer''s rate, fees and break-even month in a table, then your recommendation in two sentences.
+
+## Context
+Look at the three banks we already use.
+
+## Done when
+The page is saved in Documents/Finance.','2026-11-30',14,$(ago 60),$(ago 60),'project','ready',1,'user','',''),
+  ('$P_SWIFT','Summarize Swift concurrency changes','For the team wiki. Notes at swift.org/documentation',NULL,0,$(ago 40),$(ago 40),'project','ready',2,'user','',''),
+  ('$P_ROADMAP','Draft the Q4 roadmap','## Goal
+Leadership reviews it on the 3rd. I want to present it as is.
+
+## What I want
+A draft in the shared doc, two pages at most, with one line per initiative: the goal, the owner and the rough size. End with three open questions for me.
+
+## Context
+Last quarter''s roadmap is in the same folder; keep the same four sections.
+
+## Constraints
+Mobile is out of scope this time.','$(d +5)',3,$(ago 7),$(ago 7),'project','in_progress',1,'user','Drafting section 2 of 4',''),
+  ('$P_LAPTOP','Research laptop options for Sam','Budget around \$1,500; mostly photo editing.',NULL,0,$(ago 10),$(ago 10),'project','in_progress',2,'user','Comparing three models',''),
+  ('$P_GARAGE','Find a garage organizer','',NULL,0,$(ago 15),$(ago 1),'project','in_progress',3,'user','',''),
+  ('$P_SITE','Launch the family website','',NULL,0,$(ago 30),$(ago 1),'project','in_progress',0,'user','','Published the site and sent everyone the link. Photos from the reunion are on the Gallery page.');
 INSERT INTO task_tags VALUES ('$CAR','$T_ERR'),('$RENT','$T_FIN'),('$RENT','$T_HOME'),('$WATER','$T_HOME'),('$INK','$T_ERR'),
   ('$FLIGHTS','$T_TRAVEL'),('$REVIEW','$T_WORK'),('$OFFSITE','$T_WORK'),('$PASS','$T_FIN'),('$HVAC','$T_HOME'),('$EXP','$T_WORK'),
   ('$L_SHELF','$T_HOME'),

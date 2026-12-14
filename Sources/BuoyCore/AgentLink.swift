@@ -27,10 +27,10 @@ public struct AgentLink: Equatable, Sendable {
             params[item.name] = item.value ?? ""
         }
         let allowed: Set<String> = switch action {
-        case "add": ["title", "notes", "expectations", "show_on", "due_on", "lead_days", "tags", "id", "kind", "later", "effort_hours", "repeat"]
+        case "add": ["title", "description", "notes", "expectations", "show_on", "due_on", "lead_days", "tags", "id", "kind", "later", "effort_hours", "repeat"]
         case "complete": ["id", "title_match", "result"]
         case "snooze": ["id", "until"]
-        case "update": ["id", "title", "notes", "expectations", "show_on", "due_on", "lead_days", "tags", "kind", "column", "later", "status", "result", "effort_hours", "repeat"]
+        case "update": ["id", "title", "description", "notes", "expectations", "show_on", "due_on", "lead_days", "tags", "kind", "column", "later", "status", "result", "effort_hours", "repeat"]
         case "delete": ["id"]
         case "reorder": ["list", "ids"]
         case "suggest": ["id", "later", "show_on", "due_on", "reason", "clear"]
@@ -51,16 +51,21 @@ public struct AgentLink: Equatable, Sendable {
                 let dueOn = try date(params, "due_on")
                 let leadDays = try lead(params)
                 if (leadDays ?? 0) > 0 && dueOn == nil { throw AgentLinkError.invalid("lead_days", "needs due_on") }
-                // A new project always starts at the top of Shaping: only you move it to Ready.
+                // A new project always starts at the top of Todo: only you move it to Ready.
                 let kind = try self.kind(params) ?? .task
-                if kind != .project && params["expectations"] != nil {
-                    throw AgentLinkError.invalid("expectations", "only for kind=project")
+                for name in ["description", "expectations"] where kind != .project && params[name] != nil {
+                    throw AgentLinkError.invalid(name, "only for kind=project")
                 }
+                // A project's description; notes and expectations (the older fields) fold into it.
+                let notes = kind == .project
+                    ? Brief.combined(params["description"] ?? "", params["notes"] ?? "",
+                                     Brief.expectationsSection(params["expectations"] ?? ""))
+                    : params["notes"] ?? ""
                 command = .add(AgentTaskFields(
-                    title: title, notes: params["notes"] ?? "", showOn: try date(params, "show_on"),
+                    title: title, notes: notes, showOn: try date(params, "show_on"),
                     dueOn: dueOn, leadDays: leadDays ?? 0, tags: tags(params["tags"] ?? ""),
                     kind: kind, later: try flag(params, "later") ?? false,
-                    expectations: params["expectations"] ?? "", effortHours: try effort(params),
+                    effortHours: try effort(params),
                     repeats: try repeats(params, today: today) ?? nil),
                     id: try uuid(params, "id"))
             case "complete":
@@ -84,6 +89,7 @@ public struct AgentLink: Equatable, Sendable {
                     guard !trimmed.isEmpty else { throw AgentLinkError.invalid("title", "empty") }
                     changes.title = trimmed
                 }
+                changes.description = params["description"]
                 changes.notes = params["notes"]
                 changes.expectations = params["expectations"]
                 // Present but empty clears the date.
@@ -224,9 +230,12 @@ public struct AgentLink: Equatable, Sendable {
 
     static func column(_ params: [String: String]) throws -> BoardColumn? {
         guard let raw = params["column"] else { return nil }
-        guard let column = BoardColumn(rawValue: raw.lowercased()) else {
-            throw AgentLinkError.invalid("column", raw.lowercased() == "done"
-                ? "done (use column=review; only the user moves a project to Done)" : "\(raw) (ready, in_progress or review)")
+        // The Hermes Kanban names work too: todo is shaping, running is in_progress.
+        let aliases: [String: BoardColumn] = ["todo": .shaping, "running": .inProgress]
+        let value = raw.lowercased()
+        guard let column = aliases[value] ?? BoardColumn(rawValue: value) else {
+            throw AgentLinkError.invalid("column", value == "done"
+                ? "done (use column=review; only the user moves a project to Done)" : "\(raw) (running, blocked or review)")
         }
         return column
     }
@@ -330,8 +339,6 @@ public struct AgentTaskFields: Equatable, Sendable {
     public var kind: TaskKind = .task
     /// Park it in Later instead of Today.
     public var later: Bool = false
-    /// For projects: what done looks like.
-    public var expectations: String = ""
     public var effortHours: Double?
     public var repeats: AgentRepeat?
 }
@@ -339,7 +346,12 @@ public struct AgentTaskFields: Equatable, Sendable {
 /// Only the fields present in the link. A date set to `.some(nil)` is cleared.
 public struct AgentTaskChanges: Equatable, Sendable {
     public var title: String?
+    /// For projects: the whole description (stored in `notes`).
+    public var description: String?
+    /// For a task, its notes. For a project, the older name for its description, kept for
+    /// existing links: it replaces the description but keeps an "## Expectations" section.
     public var notes: String?
+    /// For projects, the older separate field: replaces the description's "## Expectations" section.
     public var expectations: String?
     public var showOn: LocalDate??
     public var dueOn: LocalDate??
@@ -359,7 +371,7 @@ public struct AgentTaskChanges: Equatable, Sendable {
     public init() {}
 
     public var isEmpty: Bool {
-        title == nil && notes == nil && expectations == nil && showOn == nil && dueOn == nil && leadDays == nil && tags == nil
+        title == nil && description == nil && notes == nil && expectations == nil && showOn == nil && dueOn == nil && leadDays == nil && tags == nil
             && kind == nil && column == nil && later == nil && status == nil && result == nil && effortHours == nil && repeats == nil
     }
 
@@ -367,13 +379,22 @@ public struct AgentTaskChanges: Equatable, Sendable {
     public func applied(to task: BuoyTask, today: LocalDate = .today()) -> BuoyTask {
         var t = task
         if let title { t.title = title }
-        if let notes { t.notes = notes }
-        if let expectations { t.expectations = expectations }
+        if let kind { t.kind = kind }
+        if t.isProject {
+            if let description {
+                t.notes = Brief.combined(description, notes ?? "", Brief.expectationsSection(expectations ?? ""))
+            } else if notes != nil || expectations != nil {
+                let current = Brief.splittingExpectations(t.notes)
+                t.notes = Brief.combined(notes ?? current.body,
+                                         Brief.expectationsSection(expectations ?? current.expectations ?? ""))
+            }
+        } else if let notes {
+            t.notes = notes
+        }
         if let showOn { t.showOn = showOn }
         if let dueOn { t.dueOn = dueOn }
         if let leadDays { t.leadDays = leadDays }
         if let tags { t.tags = tags }
-        if let kind { t.kind = kind }
         if let column { t.boardColumn = column }
         if let status { t.status = status }
         if let result { t.result = result }

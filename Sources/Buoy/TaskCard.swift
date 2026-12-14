@@ -54,7 +54,7 @@ struct TaskCard: View {
                     .focused($focus, equals: .title)
                     .onSubmit { store.collapse() }
             }
-            NotesEditor(text: binding(\.notes), placeholder: task.isProject ? "Why / context: what your agent needs to know" : "Notes",
+            NotesEditor(text: binding(\.notes), placeholder: task.isProject ? "Description" : "Notes",
                         focusRequest: notesFocus, onEscape: { store.collapse() })
                 .padding(.leading, 25)
             if task.isProject {

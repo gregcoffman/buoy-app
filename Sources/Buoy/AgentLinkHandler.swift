@@ -48,10 +48,10 @@ enum AgentLinkHandler {
             let entry = ParsedEntry(title: fields.title, showOn: showOn, dueOn: fields.dueOn,
                                     leadDays: fields.leadDays, tags: fields.tags, recurrence: fields.repeats?.rule,
                                     later: fields.later)
-            // Projects skip the review strip: Shaping is where you look them over anyway.
+            // Projects skip the review strip: Todo is where you look them over anyway.
             let review = store.reviewAgentTasks && fields.kind == .task
             guard let task = store.add(entry, notes: fields.notes, id: id, source: .agent, pendingReview: review,
-                                       kind: fields.kind, column: .shaping, position: .top, expectations: fields.expectations,
+                                       kind: fields.kind, column: .shaping, position: .top,
                                        effortHours: fields.effortHours) else {
                 return .failure(.rejected("couldn't add the \(fields.kind.rawValue)"))
             }
@@ -100,24 +100,27 @@ enum AgentLinkHandler {
                 if changes.column != nil { return .failure(.invalid("column", "only for projects")) }
                 if changes.status != nil { return .failure(.invalid("status", "only for projects")) }
                 if changes.result != nil { return .failure(.invalid("result", "only for projects")) }
+                if changes.description != nil { return .failure(.invalid("description", "only for projects")) }
                 if changes.expectations != nil { return .failure(.invalid("expectations", "only for projects")) }
             }
             if !task.isProject && edited.isProject {
-                // A task becoming a project starts in Shaping, like any new one.
+                // A task becoming a project starts in Todo, like any new one.
                 if let column = changes.column, column != .shaping {
-                    return .failure(.rejected("a new project starts in Shaping; only you move it to Ready"))
+                    return .failure(.rejected("a new project starts in Todo; only you move it to Ready"))
                 }
                 edited.boardColumn = .shaping
                 edited.boardPosition = store.boardPosition(.shaping, .top, excluding: id)
-            } else if let column = changes.column, task.isProject, column != task.boardColumn {
+            } else if var column = changes.column, task.isProject, column != task.boardColumn {
+                // Sending a card back to Todo meant "blocked" before there was a Blocked column.
+                if column == .shaping { column = .blocked; edited.boardColumn = .blocked }
                 // You decide what's ready; the agent only works what you've handed it.
                 if task.isCompleted { return .failure(.rejected("“\(task.title)” is done; it isn't on the board")) }
-                if task.boardColumn == .shaping {
-                    return .failure(.rejected("“\(task.title)” is in Shaping; only you move it to Ready"))
+                if task.boardColumn == .shaping || task.boardColumn == .blocked {
+                    return .failure(.rejected("“\(task.title)” is in \(task.boardColumn.title); only you move it to Ready"))
                 }
-                // Blocked: back to the user in Shaping, saying what's needed. Ready would loop.
-                if column == .shaping && (changes.status ?? "").isEmpty {
-                    return .failure(.missing("status: say what you need when sending a card back to Shaping"))
+                // Blocked: back to the user, saying what's needed. Ready would loop.
+                if column == .blocked && (changes.status ?? "").isEmpty {
+                    return .failure(.missing("status: say what you need when moving a card to Blocked"))
                 }
                 if task.boardColumn == .review {
                     return .failure(.rejected("“\(task.title)” is waiting for the user's review; only they move it on"))

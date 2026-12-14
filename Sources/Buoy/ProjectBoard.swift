@@ -2,10 +2,11 @@ import BuoyCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One board for all your projects, handing work to your agent: Shaping · Ready ·
-/// In progress · Ready for review · Done. You shape the ask and move it to Ready; the
-/// agent orders Ready, takes cards from the top, reports its status while it works, and
-/// hands each one back for review with what it delivered. You move it to Done. Drag
+/// One board for all your projects, handing work to your agent, with the Hermes Kanban
+/// names: Todo · Ready · Running · Blocked · Review · Done. You write the ask and move it
+/// to Ready; the agent orders Ready, takes cards from the top, reports its status while it
+/// works, moves a card to Blocked saying what it needs, and hands each one back for Review
+/// with what it delivered. You move it to Done. Drag
 /// cards to reorder them or move them between columns.
 /// Undated projects live only here; a project with a date also shows up in Today and
 /// Upcoming when it's time.
@@ -117,6 +118,7 @@ private struct BoardColumnView: View {
         case .shaping: "Write the ask and its context here, then move it to Ready."
         case .ready: "Your agent picks up from the top."
         case .inProgress: "Nothing being worked on."
+        case .blocked: "Cards your agent needs something for. Answer, then move them to Ready."
         case .review: "Finished work waits here for you to check."
         case nil: "Finished projects show here, with what was delivered."
         }
@@ -158,14 +160,15 @@ private struct ProjectCardView: View {
                     .lineLimit(3)
                     .help(project.result)
             } else if !project.isCompleted, !project.status.isEmpty {
-                Label(project.status, systemImage: "ellipsis.circle")
+                // On a Blocked card the status is the agent's question.
+                Label(project.status, systemImage: column == .blocked ? "hand.raised" : "ellipsis.circle")
                     .font(.caption)
                     .foregroundStyle(Theme.agent)
                     .lineLimit(2)
                     .help(project.status)
             }
             if hasMeta {
-                // Wraps rather than truncating: five columns leave little room.
+                // Wraps rather than truncating: six columns leave little room.
                 FlowLayout(spacing: 6) {
                     if !project.isCompleted, let badge = DueBadge(task: project, today: store.today) {
                         HStack(spacing: 3) {
@@ -176,7 +179,7 @@ private struct ProjectCardView: View {
                     } else if let show = project.showOn, !project.isCompleted {
                         Text("Shows \(Formatters.shortDay(show, today: store.today))").foregroundStyle(.secondary)
                     }
-                    if !project.notes.isEmpty || !project.expectations.isEmpty {
+                    if !project.notes.isEmpty {
                         Image(systemName: "doc.text").foregroundStyle(.tertiary)
                     }
                     if project.recurrence != nil {
@@ -232,7 +235,6 @@ private struct ProjectCardView: View {
 
     private var hasMeta: Bool {
         DueBadge(task: project, today: store.today) != nil || project.showOn != nil || !project.notes.isEmpty
-            || !project.expectations.isEmpty
             || project.recurrence != nil || project.source == .agent || !project.tags.isEmpty
             || (project.effortHours != nil && !project.isCompleted)
     }
@@ -280,8 +282,7 @@ struct ProjectDetail: View {
     @Environment(AppStore.self) private var store
     @Environment(\.undoManager) private var undoManager
     @FocusState private var titleFocused: Bool
-    @State private var whyFocus = 0
-    @State private var expectationsFocus = 0
+    @State private var descriptionFocus = 0
 
     var body: some View {
         if let draft = store.projectDraft {
@@ -295,15 +296,13 @@ struct ProjectDetail: View {
                             .textFieldStyle(.plain)
                             .font(.system(size: 26, weight: .bold))
                             .focused($titleFocused)
-                        section("Why / context", hint: "Background, links, constraints: anything your agent needs to know.",
-                                onTap: { whyFocus += 1 }) {
-                            NotesEditor(text: field(\.notes), placeholder: "Why this matters, and what your agent should know…",
-                                        prominent: true, focusRequest: whyFocus, plainPunctuation: true)
-                        }
-                        section("Delivery expectations", hint: "What done looks like: the format, where it goes, how you'll judge it.",
-                                onTap: { expectationsFocus += 1 }) {
-                            NotesEditor(text: field(\.expectations), placeholder: "When it's done, I expect…",
-                                        prominent: true, focusRequest: expectationsFocus, plainPunctuation: true)
+                        // One description, like a Kanban card. Markdown, kept as typed.
+                        let prompted = Brief.sections.contains { draft.task.notes.contains($0.prompt) }
+                        section("Description", hint: prompted ? "Write over the prompts. Any you leave are dropped when you save."
+                                    : "What your agent needs: the goal, what to hand back, context, when it's done, constraints.",
+                                minHeight: 300, onTap: { descriptionFocus += 1 }) {
+                            NotesEditor(text: field(\.notes), placeholder: "What your agent needs to know…",
+                                        prominent: true, focusRequest: descriptionFocus, plainPunctuation: true)
                         }
                         if let live, !live.status.isEmpty || !live.result.isEmpty {
                             agentReport(live)
@@ -354,13 +353,13 @@ struct ProjectDetail: View {
         .background(WindowDragArea())
     }
 
-    private func section<Content: View>(_ title: String, hint: String, onTap: @escaping () -> Void,
+    private func section<Content: View>(_ title: String, hint: String, minHeight: CGFloat = 140, onTap: @escaping () -> Void,
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
             Text(hint).font(.callout).foregroundStyle(.secondary)
             content()
-                .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+                .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
                 .padding(12)
                 // Clicking the empty part of the box puts the cursor in the text.
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous)

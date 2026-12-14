@@ -31,10 +31,10 @@ launches it and is then processed. Links never open a window.
 
 | Action | Parameters | What it does |
 |---|---|---|
-| `buoy://add` | `title` (required), `notes`, `expectations` (projects only), `show_on`, `due_on`, `lead_days` (0–365, needs `due_on`), `tags` (comma-separated), `id` (optional UUID you choose), `kind` (`task` or `project`; default `task`), `later` (`1` to park it in Later), `effort_hours`, `repeat` | Adds a task or project. A new project always goes to the top of **Shaping**. The title is used exactly as given: it is **not** read for dates the way quick entry is. Passing your own `id` lets you refer to it later; an `id` that's already used is rejected. |
+| `buoy://add` | `title` (required), `description` (projects only), `notes`, `show_on`, `due_on`, `lead_days` (0–365, needs `due_on`), `tags` (comma-separated), `id` (optional UUID you choose), `kind` (`task` or `project`; default `task`), `later` (`1` to park it in Later), `effort_hours`, `repeat` | Adds a task or project. A new project always goes to the top of **Todo**. The title is used exactly as given: it is **not** read for dates the way quick entry is. Passing your own `id` lets you refer to it later; an `id` that's already used is rejected. |
 | `buoy://complete` | `id` **or** `title_match` | Completes an open task. **Not for projects**: hand a project in with `update` `column=review` and a `result`; only the user moves it to Done. `title_match` must match exactly one open task or project title (case-insensitive, surrounding spaces ignored). Zero or several matches → nothing happens, and the candidates are logged. Buoy never guesses. |
 | `buoy://snooze` | `id`, `until` (a date after today) | Hides the task until that day. Its due date doesn't change. |
-| `buoy://update` | `id`, plus any of `title`, `notes`, `show_on`, `due_on`, `lead_days`, `tags`, `kind`, `later`, `effort_hours`, `repeat`, and for projects `expectations`, `column`, `status`, `result` | Changes only the fields given. `later=1` parks it in Later, `later=0` brings it back. An empty value clears a date (`due_on=`), the tags (`tags=`), the estimate (`effort_hours=`), the repeat (`repeat=`), the status (`status=`) or the result. `tags` replaces the existing tags. `kind=project` turns a task into a project (top of Shaping); `kind=task` turns a project back into a task. `column` moves a project between Ready, In progress and Ready for review (see below). |
+| `buoy://update` | `id`, plus any of `title`, `notes`, `show_on`, `due_on`, `lead_days`, `tags`, `kind`, `later`, `effort_hours`, `repeat`, and for projects `description`, `column`, `status`, `result` | Changes only the fields given. `later=1` parks it in Later, `later=0` brings it back. An empty value clears a date (`due_on=`), the tags (`tags=`), the estimate (`effort_hours=`), the repeat (`repeat=`), the status (`status=`) or the result. `tags` replaces the existing tags. `kind=project` turns a task into a project (top of Todo); `kind=task` turns a project back into a task. `column` moves a project between Ready, Running, Blocked and Review (see below). |
 | `buoy://note` | `text` (required) | Saves a plain-text note in Notes, exactly as given. |
 | `buoy://delete` | `id` | Deletes a task, project or note. Agent deletes are **recoverable for 30 days** (see below). |
 | `buoy://suggest` | `id`, one of `later=1`, `show_on`, `due_on`, plus `reason`; or `clear=1` | Suggests parking a task in Later, or giving it a Show On or due date. It waits at the top of Today until the user accepts or dismisses it. See **Suggestions** below. |
@@ -80,8 +80,8 @@ The agent can put two lists in order, separately. Each reorder shows "Your agent
   review are rejected. Dated projects that show in Today can be listed too. In the database:
   `tasks.agent_rank` (smaller is higher; NULL when not ordered).
 - **`list=ready`: the Delegated queue.** `ids` must name **every** project in Ready exactly
-  once; otherwise nothing changes and the log names what's missing or extra. Shaping, In progress
-  and Ready for review can't be reordered by the agent.
+  once; otherwise nothing changes and the log names what's missing or extra. Todo, Running, Blocked
+  and Review can't be reordered by the agent.
 
 ```bash
 open -g "buoy://reorder?key=$KEY&list=tasks&ids=$ID1,$ID2,$ID3"
@@ -117,44 +117,93 @@ open -g "buoy://suggest?key=$KEY&id=$ID&clear=1"
 
 ## Delegated: the agent board
 
-Projects live on one board that hands work to an agent:
-**Shaping · Ready · In progress · Ready for review · Done**.
+Projects live on one board that hands work to an agent. Its columns are named like the Hermes
+Kanban board: **Todo · Ready · Running · Blocked · Review · Done**.
 
-- **Shaping** is where the user writes the ask. The agent may add cards here (they always land
-  at the top), but **only the user moves a card out of Shaping**.
+- **Todo** is where the user writes the ask. The agent may add cards here (they always land
+  at the top), but **only the user moves a card out of Todo**.
 - **Ready** is the agent's queue. The agent orders it (`reorder` `list=ready`) and takes cards
   from the top.
-- **In progress**: the agent moves a card here when it starts, and can set a one-line `status`
-  ("Comparing three vendors") that shows on the card. If it can't finish because it needs
-  something from the user, it sends the card **back to Shaping with a `status` saying what it
-  needs** ("Blocked: need the bank logins"). The card lands at the top of Shaping with that line on
-  it; when the user drags it out of Shaping again, the old status is cleared. (Back to Ready would
-  loop: the agent takes the top of Ready.)
-- **Ready for review**: when the work is done, the agent moves the card here with `result`, a
+- **Running**: the agent moves a card here when it starts, and can set a one-line `status`
+  ("Comparing three vendors") that shows on the card.
+- **Blocked**: if the agent can't go on because it needs something from the user, it moves the
+  card here **with a `status` saying what it needs** ("Need the bank logins"). Only the user
+  moves it out again, which clears that status. (Back to Ready would loop: the agent takes the
+  top of Ready.)
+- **Review**: when the work is done, the agent moves the card here with `result`, a
   short description of what it delivered and where. The deliverable itself lives wherever the
   work was done. **Only the user moves a card out of review**: to Done, or back for more work.
 - **Done**: the user's call. `buoy://complete` doesn't work on projects.
 
-A card's fields: the **title** is the ask; **notes** are the why and context; **expectations**
-is the user's description of what done looks like (format, where it goes, how it's judged);
-`status` and `result` are the agent's; `effort_hours` is shared. Read all three of the user's
-fields before starting. A project is a task with `kind=project`, so it also has dates, lead
+A card is a **title** (the ask) and a **description**: one markdown text, stored in
+`tasks.notes`, with everything the agent needs. Cards the user creates in Buoy start from a
+template with these sections, so expect them (any the user left unanswered are removed when
+they save):
+
+```markdown
+## Goal
+## What I want
+## Context
+## Done when
+## Constraints
+```
+
+Cards from before Buoy 1.1 may end with an `## Expectations` section instead: what done looks
+like. `status` and `result` are the agent's; `effort_hours` is shared. Read the title and the
+whole description before starting. A project is a task with `kind=project`, so it also has dates, lead
 time, tags and repeat. A project **without dates** stays on the board; one with a Show On or Due
 date also shows up in Today and Upcoming when it's time.
 
-| `column` value | Agent may move a project there from |
-|---|---|
-| `in_progress` | Ready |
-| `ready` | In progress |
-| `review` | Ready or In progress, with a `result` (in the same link or already set). The old `status` is cleared unless the link sets one. |
-| `shaping` | Ready or In progress, only with a `status` in the same link saying what's needed |
+The stored column values are older than the names, so links and the database use these:
+
+| Column | `column` value (also accepted) | Agent may move a project there from |
+|---|---|---|
+| Todo | `shaping` (`todo`) | never: an agent's new card lands here. Older agents sent a blocked card here; that link now moves it to Blocked. |
+| Ready | `ready` | Running |
+| Running | `in_progress` (`running`) | Ready |
+| Blocked | `blocked` | Ready or Running, only with a `status` in the same link saying what's needed |
+| Review | `review` | Ready or Running, with a `result` (in the same link or already set). The old `status` is cleared unless the link sets one. |
 
 Handing a card in to review puts a count on **Delegated** in the sidebar and, unless it's turned
 off in Settings ▸ Notifications, sends a notification ("Ready for review") that opens the card.
 
-Moves the agent isn't allowed (out of Shaping, into Shaping without a status, out of Ready for review,
+Moves the agent isn't allowed (out of Todo or Blocked, into Blocked without a status, out of Review,
 `column=done`) are rejected and logged, and nothing changes. Projects an agent adds skip the
-review strip: Shaping is where the user looks them over.
+review strip: Todo is where the user looks them over.
+
+### Writing a card's description
+
+Pass the whole description, URL-encoded (`%0A` is a line break, `%23` is `#`), as
+`description`:
+
+```bash
+open -g "buoy://add?key=$KEY&id=$(uuidgen)&kind=project&title=Compare%20refinance%20offers&description=%23%23%20Goal%0ASee%20if%20refinancing%20our%206.1%25%20mortgage%20is%20worth%20it.%0A%0A%23%23%20What%20I%20want%0AA%20one-page%20table%20of%20rate%2C%20fees%20and%20break-even%20month%2C%20then%20a%20two-sentence%20recommendation."
+```
+
+The card's description is then:
+
+```markdown
+## Goal
+See if refinancing our 6.1% mortgage is worth it.
+
+## What I want
+A one-page table of rate, fees and break-even month, then a two-sentence recommendation.
+```
+
+`update` with `description` replaces the whole description. `description` is for projects
+only; a task keeps using `notes`.
+
+**Older links still work.** Before 1.1 a card had separate `notes` and `expectations`. Both
+are still accepted for projects and folded into the description:
+
+- `add`: the description is `description`, then `notes`, then an `## Expectations` section
+  holding `expectations`, each separated by a blank line (empty ones are skipped).
+- `update` with `notes`: replaces the description, keeping its closing `## Expectations`
+  section if it has one.
+- `update` with `expectations`: replaces the closing `## Expectations` section, or adds one
+  (empty removes it).
+
+New links should use `description`.
 
 ```bash
 open -g "buoy://update?key=$KEY&id=$ID&column=in_progress&status=Reading%20the%20brief"
@@ -182,16 +231,16 @@ sqlite3 -readonly -json "$DB" "SELECT t.id, t.title, t.notes, t.show_on, t.due_o
   FROM tasks t WHERE t.kind = 'task' AND t.deleted_at IS NULL AND t.pending_review = 0
   AND t.id NOT IN (SELECT task_id FROM completions) ORDER BY t.agent_rank IS NULL, t.agent_rank, t.created_at"
 
-# The agent's queue: Ready, top first (title is the ask, notes the context)
-sqlite3 -readonly -json "$DB" "SELECT id, title, notes, expectations, due_on, show_on, effort_hours FROM tasks
+# The agent's queue: Ready, top first (title is the ask, description the brief)
+sqlite3 -readonly -json "$DB" "SELECT id, title, notes AS description, due_on, show_on, effort_hours FROM tasks
   WHERE kind = 'project' AND board_column = 'ready' AND deleted_at IS NULL AND pending_review = 0
   AND id NOT IN (SELECT task_id FROM completions) ORDER BY board_position, created_at"
 
 # Everything on the board, column by column
-sqlite3 -readonly -json "$DB" "SELECT id, title, board_column, status, result, effort_hours, notes FROM tasks
+sqlite3 -readonly -json "$DB" "SELECT id, title, board_column, status, result, effort_hours, notes AS description FROM tasks
   WHERE kind = 'project' AND deleted_at IS NULL AND pending_review = 0
   AND id NOT IN (SELECT task_id FROM completions)
-  ORDER BY CASE board_column WHEN 'shaping' THEN 0 WHEN 'ready' THEN 1 WHEN 'in_progress' THEN 2 ELSE 3 END, board_position"
+  ORDER BY CASE board_column WHEN 'shaping' THEN 0 WHEN 'ready' THEN 1 WHEN 'in_progress' THEN 2 WHEN 'blocked' THEN 3 ELSE 4 END, board_position"
 
 # Notes waiting in Notes (to ingest, then buoy://delete each one)
 sqlite3 -readonly -json "$DB" "SELECT id, text, created_at FROM notes
@@ -221,11 +270,12 @@ when a task is open). In the database:
 | `tasks.source`, `notes.source` | `'user'` or `'agent'` |
 | `tasks.pending_review` | `1` while waiting for review, `0` once accepted (or for your own tasks) |
 | `tasks.kind` | `'task'` or `'project'` |
-| `tasks.board_column`, `tasks.board_position` | a project's column (`shaping`, `ready`, `in_progress`, `review`) and its order within it (smaller is higher) |
+| `tasks.board_column`, `tasks.board_position` | a project's column (`shaping` = Todo, `ready`, `in_progress` = Running, `blocked`, `review`) and its order within it (smaller is higher) |
 | `tasks.effort_hours` | rough level of effort in hours (NULL if not estimated) |
 | `tasks.suggested_move`, `tasks.suggested_on`, `tasks.suggestion_reason`, `tasks.suggested_at`, `tasks.suggestion_dismissed_at` | the agent's suggestion: `later`, `show_on` or `due_on` (NULL if none), its date, reason, when it was made, and when the user dismissed it (NULL while waiting) |
 | `tasks.agent_rank` | the agent's order for the todo list (smaller is higher; NULL if not ordered) |
-| `tasks.expectations` | a project's delivery expectations, written by the user (empty if none) |
+| `tasks.notes` | a task's notes; for a project, its **description** (markdown) |
+| `tasks.expectations` | no longer used: always empty since Buoy 1.1 (expectations were moved into the description) |
 | `tasks.status`, `tasks.result` | a project's one-line status and what it delivered (empty if none) |
 | `tasks.deleted_at`, `notes.deleted_at` | set when an agent deleted it (restorable for 30 days) |
 
@@ -292,7 +342,7 @@ open -g "buoy://note?key=$KEY&text=Note%20from%20the%20URL%20scheme%0Asecond%20l
 sqlite3 -readonly "$DB" "SELECT text, source FROM notes ORDER BY created_at DESC LIMIT 1"
 ```
 
-**6. A project**: added to Shaping, a refused move, then deleted (restorable in Settings ▸ Agent):
+**6. A project**: added to Todo, a refused move, then deleted (restorable in Settings ▸ Agent):
 
 ```bash
 PID=1A2B3C4D-0000-4000-8000-00000000AAAA
@@ -303,7 +353,7 @@ open -g "buoy://delete?key=$KEY&id=$PID"
 sqlite3 -readonly "$DB" "SELECT title, deleted_at IS NOT NULL FROM tasks WHERE id='$PID'"
 ```
 
-The move is refused (it's still in Shaping), so `board_column` stays `shaping`, and the log says why.
+The move is refused (it's still in Todo), so `board_column` stays `shaping`, and the log says why.
 
 **7. A rejected link** (wrong key), then the log that explains it:
 
