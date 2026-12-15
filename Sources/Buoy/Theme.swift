@@ -1,3 +1,4 @@
+import BuoyCore
 import AppKit
 import SwiftUI
 
@@ -313,6 +314,23 @@ struct AgentMark: View {
             .foregroundStyle(Theme.agent)
             .help("Added by an agent")
             .accessibilityLabel("Added by an agent")
+    }
+}
+
+/// "Managed by Kanban" on a card linked to another system. Clicking it opens the card
+/// there, if it has a web link (http or https only).
+struct ManagedBadge: View {
+    let task: BuoyTask
+    var body: some View {
+        let label = Label("Managed by \(task.externalSource)", systemImage: "arrow.triangle.2.circlepath")
+            .multilineTextAlignment(.leading)
+        if let url = task.externalLink {
+            Button { NSWorkspace.shared.open(url) } label: { label }
+                .buttonStyle(.link)
+                .help("Open in \(task.externalSource): \(url.absoluteString)")
+        } else {
+            label.foregroundStyle(.secondary)
+        }
     }
 }
 

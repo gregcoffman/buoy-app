@@ -18,6 +18,10 @@ launches it and is then processed. Links never open a window.
    ignored, so a web page or another app can't change your tasks.
 3. **New Key…** makes a fresh key; links with the old one stop working.
 
+You can also give each integration its own key under **Other keys ▸ Add Key…** (see
+**External control** below). Buoy shows a named key once, when you add it, and keeps only a
+fingerprint of it.
+
 ## Rules for every link
 
 - Percent-encode values: space is `%20`, newline `%0A`, `#` is `%23`, `&` is `%26`.
@@ -31,12 +35,12 @@ launches it and is then processed. Links never open a window.
 
 | Action | Parameters | What it does |
 |---|---|---|
-| `buoy://add` | `title` (required), `description` (projects only), `notes`, `show_on`, `due_on`, `lead_days` (0–365, needs `due_on`), `tags` (comma-separated), `id` (optional UUID you choose), `kind` (`task` or `project`; default `task`), `later` (`1` to park it in Later), `effort_hours`, `repeat` | Adds a task or project. A new project always goes to the top of **Todo**. The title is used exactly as given: it is **not** read for dates the way quick entry is. Passing your own `id` lets you refer to it later; an `id` that's already used is rejected. |
+| `buoy://add` | `title` (required), `description` (projects only), `notes`, `show_on`, `due_on`, `lead_days` (0–365, needs `due_on`), `tags` (comma-separated), `id` (optional UUID you choose), `kind` (`task` or `project`; default `task`), `later` (`1` to park it in Later), `effort_hours`, `repeat`, and for projects `external_source`, `external_id`, `external_url` (and `column`, with a trusted key: see **External control**) | Adds a task or project. A new project goes to the top of **Todo**. The title is used exactly as given: it is **not** read for dates the way quick entry is. Passing your own `id` lets you refer to it later; an `id` that's already used is rejected. |
 | `buoy://complete` | `id` **or** `title_match` | Completes an open task. **Not for projects**: hand a project in with `update` `column=review` and a `result`; only the user moves it to Done. `title_match` must match exactly one open task or project title (case-insensitive, surrounding spaces ignored). Zero or several matches → nothing happens, and the candidates are logged. Buoy never guesses. |
 | `buoy://snooze` | `id`, `until` (a date after today) | Hides the task until that day. Its due date doesn't change. |
-| `buoy://update` | `id`, plus any of `title`, `notes`, `show_on`, `due_on`, `lead_days`, `tags`, `kind`, `later`, `effort_hours`, `repeat`, and for projects `description`, `column`, `status`, `result` | Changes only the fields given. `later=1` parks it in Later, `later=0` brings it back. An empty value clears a date (`due_on=`), the tags (`tags=`), the estimate (`effort_hours=`), the repeat (`repeat=`), the status (`status=`) or the result. `tags` replaces the existing tags. `kind=project` turns a task into a project (top of Todo); `kind=task` turns a project back into a task. `column` moves a project between Ready, Running, Blocked and Review (see below). |
+| `buoy://update` | `id`, plus any of `title`, `notes`, `show_on`, `due_on`, `lead_days`, `tags`, `kind`, `later`, `effort_hours`, `repeat`, and for projects `description`, `column`, `status`, `result`, `external_source`, `external_id`, `external_url`. Instead of `id` you can name the card by `external_id` (plus `external_source` if two sources use the same id) | Changes only the fields given. `later=1` parks it in Later, `later=0` brings it back. An empty value clears a date (`due_on=`), the tags (`tags=`), the estimate (`effort_hours=`), the repeat (`repeat=`), the status (`status=`) or the result. `tags` replaces the existing tags. `kind=project` turns a task into a project (top of Todo); `kind=task` turns a project back into a task. `column` moves a project between Ready, Running, Blocked and Review (see below). |
 | `buoy://note` | `text` (required) | Saves a plain-text note in Notes, exactly as given. |
-| `buoy://delete` | `id` | Deletes a task, project or note. Agent deletes are **recoverable for 30 days** (see below). |
+| `buoy://delete` | `id`, or `external_id` (plus `external_source` if needed) | Deletes a task, project or note. Agent deletes are **recoverable for 30 days** (see below). |
 | `buoy://suggest` | `id`, one of `later=1`, `show_on`, `due_on`, plus `reason`; or `clear=1` | Suggests parking a task in Later, or giving it a Show On or due date. It waits at the top of Today until the user accepts or dismisses it. See **Suggestions** below. |
 | `buoy://reorder` | `list` (`tasks` or `ready`), `ids` (comma-separated, top first) | Puts the todo list or the Ready column in order. See **Ordering** below. |
 
@@ -217,6 +221,65 @@ When an agent deletes something, it disappears from Buoy but is kept for 30 days
 **Settings ▸ Agent ▸ Deleted by agents**, where you can **Restore** it. After 30 days it's removed
 for good. (Your own deletes work as before: Undo, or ⌘Z.)
 
+## External control (optional)
+
+By default **you** run the Delegated board: agents can add cards and change their text, but
+only you move cards out of Todo, Blocked and Review, or into Done. If another system (a task
+board, an agent platform, a script) should be the source of truth for some cards, you can hand
+it more control. Nothing below changes unless you turn it on.
+
+**Settings ▸ Delegated ▸ Who controls this board** (applies to the whole board):
+
+| Mode | What trusted keys can do |
+|---|---|
+| **User only** (default) | Nothing extra. Every link behaves as described above. |
+| **Shared** | Move cards to **any** column, including Done and out of Done. Last change wins. |
+| **External** | The same, and the other system owns its cards: their column, title and description. You can still edit them, but Buoy warns that the other system will overwrite your change. |
+
+Buoy asks before switching to Shared or External. Switching back to User only changes no cards.
+
+**Trusted keys.** Only a named key with **Can control Delegated columns** turned on (Settings ▸
+Agent ▸ Other keys) gets these powers, and only in Shared or External. The main link key never
+does. Other keys keep the normal rules; when a mode is on, their refusals end with
+"this key can't control Delegated columns".
+
+With a trusted key, in Shared or External:
+
+- `column` takes any of `todo` (or `shaping`), `ready`, `running` (or `in_progress`),
+  `blocked`, `review` or `done`, from any column. `status` and `result` are optional.
+  Leaving Todo or Blocked clears the status, and so does moving to Review, unless the same link
+  sets one. `done` completes the card; any other column reopens a done card.
+- `add` takes `column` too (default Todo).
+
+### Linking cards to another system
+
+Projects can carry three optional fields: `external_source` (the system's name, like
+`Kanban`), `external_id` (its id for the item) and `external_url` (an `http` or `https` link
+to it). Cards with an `external_source` show **Managed by <source>** on the board, linking to
+`external_url` when there is one.
+
+- Any key can set them with `add` or `update` (by `id`), and use `external_id` instead of
+  `id` to find a card in `update` and `delete`. An `external_id` matches open and done cards.
+  If two sources use the same id, add `external_source`; Buoy never guesses.
+- A source and id pair belongs to one card. `add` with a pair that an existing card already
+  uses is rejected, and the log names that card's Buoy id: use `update` instead.
+- `delete` by `external_id` puts the card in the 30-day trash like any agent delete.
+  **Adding the same `external_source` and `external_id` while it's in the trash restores
+  it**, under the same Buoy id, with the fields from the new link.
+
+```bash
+open -g "buoy://add?key=$KEY&kind=project&title=Draft%20Q3%20plan&external_source=Kanban&external_id=K-142&external_url=https%3A%2F%2Fboard.example%2Fk-142&column=running"
+open -g "buoy://update?key=$KEY&external_id=K-142&column=review&result=Draft%20in%20the%20team%20folder"
+open -g "buoy://update?key=$KEY&external_id=K-142&column=done"
+open -g "buoy://delete?key=$KEY&external_id=K-142"
+```
+
+### Activity log
+
+Every link that names a known key is recorded, with the key's name, the card, its source
+and the outcome, in **Settings ▸ Agent ▸ Activity** and in the `activity` table (kept 90 days).
+Links with a wrong key only go to the system log (see **Logs**), so a web page can't fill it up.
+
 ## Reading Buoy's data
 
 Agents read the database directly, read-only. Never write to it.
@@ -249,6 +312,23 @@ sqlite3 -readonly -json "$DB" "SELECT id, text, created_at FROM notes
 
 Rows with `deleted_at` set are in the 30-day restore list; skip them.
 
+### What changed since
+
+To sync another system, read the `delegated_cards` view. It lists every Delegated card,
+including done and deleted ones, with `board_column` set to `done` for completed cards.
+`updated_at` changes whenever a card changes (dates are Unix seconds):
+
+```bash
+SINCE=1765800000   # the largest updated_at from your last read
+sqlite3 -readonly -json "$DB" "SELECT id, title, description, board_column, status, result,
+  external_source, external_id, external_url, updated_at, completed_at, deleted_at
+  FROM delegated_cards WHERE updated_at > $SINCE ORDER BY updated_at"
+
+# Cards deleted for good since then (after the 30 days, or deleted by you)
+sqlite3 -readonly -json "$DB" "SELECT task_id AS id, external_source, external_id, at FROM activity
+  WHERE action = 'deleted' AND at > $SINCE ORDER BY at"
+```
+
 ## Review gate (on by default)
 
 Tasks an agent adds **don't join your lists straight away**. They wait in a strip at the top of
@@ -278,6 +358,9 @@ when a task is open). In the database:
 | `tasks.expectations` | no longer used: always empty since Buoy 1.1 (expectations were moved into the description) |
 | `tasks.status`, `tasks.result` | a project's one-line status and what it delivered (empty if none) |
 | `tasks.deleted_at`, `notes.deleted_at` | set when an agent deleted it (restorable for 30 days) |
+| `tasks.external_source`, `tasks.external_id`, `tasks.external_url` | the other system a card is linked to (empty if none) |
+| `tasks.updated_at` | when the card last changed (Unix seconds) |
+| `activity` | one row per link from a known key, and per card deleted for good: `at`, `actor` (key name, `you`, or `Buoy` when the trash empties), `source`, `task_id`, `external_id`, `action`, `outcome` (`ok` or `refused`), `detail` |
 
 A task is complete when it has a row in `completions`.
 

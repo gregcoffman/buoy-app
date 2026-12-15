@@ -63,7 +63,10 @@ public final class TaskRepository {
                 result: row.string("result") ?? "",
                 effortHours: row.double("effort_hours"),
                 agentRank: row.double("agent_rank"),
-                suggestion: Self.suggestion(row)
+                suggestion: Self.suggestion(row),
+                externalSource: row.string("external_source") ?? "",
+                externalID: row.string("external_id") ?? "",
+                externalURL: row.string("external_url") ?? ""
             )
         }
     }
@@ -121,8 +124,9 @@ public final class TaskRepository {
                                recurrence_rule_id, created_at, updated_at, source, pending_review,
                                kind, board_column, board_position, deleted_at, later, status, result,
                                effort_hours, agent_rank,
-                               suggested_move, suggested_on, suggestion_reason, suggested_at, suggestion_dismissed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               suggested_move, suggested_on, suggestion_reason, suggested_at, suggestion_dismissed_at,
+                               external_source, external_id, external_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title, notes = excluded.notes, show_on = excluded.show_on,
                 due_on = excluded.due_on, lead_days = excluded.lead_days,
@@ -135,7 +139,9 @@ public final class TaskRepository {
                 effort_hours = excluded.effort_hours, agent_rank = excluded.agent_rank,
                 suggested_move = excluded.suggested_move, suggested_on = excluded.suggested_on,
                 suggestion_reason = excluded.suggestion_reason, suggested_at = excluded.suggested_at,
-                suggestion_dismissed_at = excluded.suggestion_dismissed_at
+                suggestion_dismissed_at = excluded.suggestion_dismissed_at,
+                external_source = excluded.external_source, external_id = excluded.external_id,
+                external_url = excluded.external_url
             """,
             task.id, task.title, task.notes, task.showOn, task.dueOn, task.leadDays,
             task.snoozedUntil, task.surfacedAt, task.recurrence?.id, task.createdAt, task.updatedAt, task.source.rawValue,
@@ -143,7 +149,8 @@ public final class TaskRepository {
             task.deletedAt, task.later ? 1 : 0, task.status, task.result,
             task.effortHours, task.agentRank,
             Self.moveName(task.suggestion?.move), Self.moveDay(task.suggestion?.move), task.suggestion?.reason ?? "",
-            task.suggestion?.createdAt, task.suggestion?.dismissedAt)
+            task.suggestion?.createdAt, task.suggestion?.dismissedAt,
+            task.externalSource, task.externalID, task.externalURL)
 
         try db.run("DELETE FROM task_tags WHERE task_id = ?", task.id)
         for name in task.tags {
@@ -174,15 +181,49 @@ public final class TaskRepository {
         }
     }
 
+    /// Removes tasks for good (your deletes, and undoing an add). Delegated cards that go
+    /// are recorded in the activity log, so a sync reading the change feed sees them go.
     public func delete(taskIDs: [UUID]) throws {
         try db.transaction {
-            for id in taskIDs { try db.run("DELETE FROM tasks WHERE id = ?", id) }
+            for id in taskIDs {
+                try db.run("""
+                    INSERT INTO activity (at, actor, source, task_id, external_id, action, outcome, detail)
+                    SELECT ?, 'you', external_source, id, external_id, 'deleted', 'ok', 'Deleted “' || title || '”'
+                    FROM tasks WHERE id = ? AND (kind = 'project' OR external_id <> '')
+                    """, Date(), id)
+                try db.run("DELETE FROM tasks WHERE id = ?", id)
+            }
+        }
+    }
+
+    /// Removes one task for good without recording it: for replacing a trashed card that
+    /// an outside system recreates under the same id.
+    public func purge(taskID: UUID) throws {
+        try db.run("DELETE FROM tasks WHERE id = ?", taskID)
+    }
+
+    /// Marks Delegated cards (and cards linked to another system) as changed now, for the
+    /// change feed. Generated repeats nobody has touched keep updated_at == created_at.
+    public func touch(_ ids: [UUID], onlyIfEdited: Bool = false) throws {
+        guard !ids.isEmpty else { return }
+        try db.transaction {
+            for id in ids {
+                try db.run("""
+                    UPDATE tasks SET updated_at = ? WHERE id = ? AND (kind = 'project' OR external_id <> '')
+                    """ + (onlyIfEdited ? " AND updated_at <> created_at" : ""), Date(), id)
+            }
         }
     }
 
     /// Removes for good whatever an agent deleted before `cutoff` (30 days ago).
     public func purgeDeleted(before cutoff: Date) throws {
         try db.transaction {
+            // Delegated cards leave the trash for good: record it for the change feed.
+            try db.run("""
+                INSERT INTO activity (at, actor, source, task_id, external_id, action, outcome, detail)
+                SELECT ?, 'Buoy', external_source, id, external_id, 'deleted', 'ok', 'Emptied “' || title || '” from the trash after 30 days'
+                FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at < ? AND (kind = 'project' OR external_id <> '')
+                """, Date(), cutoff)
             try db.run("DELETE FROM tasks WHERE deleted_at IS NOT NULL AND deleted_at < ?", cutoff)
             try db.run("DELETE FROM notes WHERE deleted_at IS NOT NULL AND deleted_at < ?", cutoff)
         }

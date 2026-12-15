@@ -110,6 +110,7 @@ An agent can add, complete, snooze, update and delete tasks and projects, and sa
 - Agent tasks wait at the top of Today for you to **Accept** or **Dismiss** (turn this off in Settings ▸ Agent).
 - It can estimate effort, order your todo list and the Ready column, and hand finished projects in to **Review**; only you move them to Done.
 - Anything an agent adds is marked with a small sparkle. Anything it deletes can be restored for 30 days (Settings ▸ Agent).
+- **External control (optional, off by default).** If another system (a task board, an agent platform, a script) should run some Delegated cards, choose **Shared** or **External** in Settings ▸ Delegated, and give that system its own key with **Can control Delegated columns** turned on. It can then move cards to any column, including Done, and link each card to its own item (`external_id`), which shows as **Managed by …** on the card. Every change it makes is in Settings ▸ Agent ▸ Activity, and other systems can read what changed from the `delegated_cards` view.
 
 Buoy has no AI inside: you bring your own agent (Claude Code, Hermes, or a script), running on the same Mac. [skills/buoy/SKILL.md](skills/buoy/SKILL.md) is a ready-made skill that teaches it Buoy, and [docs/USING_AN_AGENT.md](docs/USING_AN_AGENT.md) covers setup, safety, and why Buoy has these features (a personal agent built on Hermes was the use case). [URL_SCHEME.md](URL_SCHEME.md) lists every action and parameter, with Terminal examples to try each one.
 

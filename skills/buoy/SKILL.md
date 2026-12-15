@@ -114,6 +114,12 @@ writes use the sections `## Goal`, `## What I want`, `## Context`, `## Done when
    status saying exactly what you need: `column=blocked&status=…`. Don't send it back to Ready, or
    you'll pick it up again. Blocked is the user's: they answer and move it on.
 
+**Cards managed by another system** show "Managed by …" and have `external_source`,
+`external_id` and `external_url` columns. Treat them like any other card; you can use
+`external_id=…` instead of `id=…` in `update` and `delete`. The rules above hold with the
+normal key. Only a separate named key with board control, when the user sets Settings ▸
+Delegated to Shared or External, can move cards to any column, including `column=done`.
+
 Buoy notifies the user on the Mac when you hand something in. If they might be away, tell them
 your usual way too.
 

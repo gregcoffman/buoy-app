@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.0
+
+**Optional external control for the Delegated board**, so another system (a task board, an
+agent platform, a script) can be the source of truth for some cards. Nothing changes unless you
+turn it on: every existing link works as before, with the same messages.
+
+- **Who controls this board** (Settings ▸ Delegated): **User only** (the default, as before),
+  **Shared** (trusted keys can move cards to any column, including Done) or **External** (the
+  other system owns its cards: you can still edit them, but Buoy warns that it will overwrite
+  your change). Buoy asks before switching to Shared or External; switching back changes no
+  cards.
+- **Named keys** (Settings ▸ Agent ▸ Other keys): give each integration its own key. Buoy shows
+  it once and keeps only a fingerprint. Only a named key with **Can control Delegated columns**
+  gets the extra powers; your existing key keeps today's rules.
+- **Linked cards.** Projects take `external_source`, `external_id` and `external_url` on `add`
+  and `update`, and `update` and `delete` can find a card by `external_id`. Linked cards show
+  **Managed by …**, which opens the other system's item. Re-adding a card the system deleted
+  in the last 30 days restores it.
+- **Activity** (Settings ▸ Agent ▸ Activity, and the `activity` table): every link from a known
+  key, with the key's name, the card and the outcome. Kept 90 days.
+- **Change feed**: the read-only `delegated_cards` view lists every Delegated card with its
+  `updated_at`, so a sync can ask what changed since its last read. See URL_SCHEME.md.
+- **Your database is updated automatically.** On first launch Buoy backs it up
+  (`Backups/Buoy-before-migration-v13-to-v14-….sqlite`), then adds the new columns, tables and
+  view. No existing task or card changes.
+
 ## 1.1.0
 
 **Delegated cards are now a title and one Description**, like a card on a Kanban board.

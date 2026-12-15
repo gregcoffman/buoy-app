@@ -6,6 +6,24 @@ public enum TaskKind: String, Sendable, Hashable {
     case project
 }
 
+/// Who may move cards on the Delegated board. Settings ▸ Delegated; `user` unless changed.
+public enum BoardControl: String, Sendable, Hashable, CaseIterable {
+    /// Links add and edit cards; only you move them out of Todo, Blocked and Review, or into Done.
+    case user
+    /// A trusted key may also move cards to any column, Done included. Last change wins.
+    case shared
+    /// Like shared, and an outside system owns its cards: your edits to them may be overwritten.
+    case external
+
+    public var title: String {
+        switch self {
+        case .user: "User only"
+        case .shared: "Shared"
+        case .external: "External"
+        }
+    }
+}
+
 /// Where an open project sits on the board, which hands work to an agent: you shape
 /// the ask, move it to Ready, the agent works it and hands it back for review, and you
 /// move it to Done. Done isn't a column value: a completed project is in Done, whatever
@@ -96,6 +114,11 @@ public struct BuoyTask: Identifiable, Hashable, Sendable {
     /// Your agent's latest suggestion for when to do it. Kept after you dismiss it, so the
     /// agent can see you said no.
     public var suggestion: Suggestion?
+    /// For projects mirrored from another system: its name ("Kanban"), its id for the card,
+    /// and a link that opens the card there. Empty when not linked.
+    public var externalSource: String
+    public var externalID: String
+    public var externalURL: String
 
     public init(
         id: UUID = UUID(),
@@ -122,7 +145,10 @@ public struct BuoyTask: Identifiable, Hashable, Sendable {
         result: String = "",
         effortHours: Double? = nil,
         agentRank: Double? = nil,
-        suggestion: Suggestion? = nil
+        suggestion: Suggestion? = nil,
+        externalSource: String = "",
+        externalID: String = "",
+        externalURL: String = ""
     ) {
         self.id = id
         self.title = title
@@ -149,6 +175,16 @@ public struct BuoyTask: Identifiable, Hashable, Sendable {
         self.effortHours = effortHours
         self.agentRank = agentRank
         self.suggestion = suggestion
+        self.externalSource = externalSource
+        self.externalID = externalID
+        self.externalURL = externalURL
+    }
+
+    /// `externalURL`, if it's a web link (http or https); anything else is never opened.
+    public var externalLink: URL? {
+        guard let url = URL(string: externalURL), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host != nil else { return nil }
+        return url
     }
 
     public var isProject: Bool { kind == .project }

@@ -167,6 +167,12 @@ private struct ProjectCardView: View {
                     .lineLimit(2)
                     .help(project.status)
             }
+            // Its own line, so the source's name wraps instead of being cut off.
+            if !project.externalSource.isEmpty {
+                ManagedBadge(task: project)
+                    .font(.caption2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if hasMeta {
                 // Wraps rather than truncating: six columns leave little room.
                 FlowLayout(spacing: 6) {
@@ -289,6 +295,16 @@ struct ProjectDetail: View {
             let live = draft.isNew ? nil : store.task(draft.task.id)
             VStack(spacing: 0) {
                 topBar(draft, live: live)
+                // External mode: the other system owns this card's column, title and description.
+                if let live, store.boardControl == .external, !live.externalSource.isEmpty {
+                    Label("\(live.externalSource) owns this card. Changes you make here will be overwritten by \(live.externalSource).",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 8)
+                }
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
@@ -335,6 +351,9 @@ struct ProjectDetail: View {
                 .foregroundStyle(Theme.projects)
             if (live ?? draft.task).source == .agent {
                 Label("Added by an agent", systemImage: "sparkles").font(.caption).foregroundStyle(Theme.agent)
+            }
+            if let live, !live.externalSource.isEmpty {
+                ManagedBadge(task: live).font(.caption)
             }
             Spacer()
             Button("Cancel") { store.projectDraft = nil }

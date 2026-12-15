@@ -19,28 +19,105 @@ enum AgentLinkHandler {
             log.error("Ignored \(shown, privacy: .public): Buoy couldn't open its data")
             return
         }
-        switch AgentLink.parse(url, today: store.today) {
+        // Who sent it decides what it may do: only a trusted key, in Shared or External mode,
+        // moves cards beyond the User only rules. Everyone else gets exactly the old rules.
+        let caller = store.caller(forKey: AgentLink.presentedKey(url))
+        let rules = Rules(mode: store.boardControl, controls: caller?.controlsBoard(in: store.boardControl) ?? false)
+        let action = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.host ?? "").lowercased()
+        switch AgentLink.parse(url, today: store.today, controlsBoard: rules.controls) {
         case .failure(let error):
+            let error = rules.explainParse(error, action: action)
             log.error("Ignored \(shown, privacy: .public): \(error.description, privacy: .public)")
+            // Only links with a real key reach the activity log, so a web page can't flood it.
+            if let caller {
+                store.logActivity(actor: caller.name, card: nil, action: action, outcome: "refused",
+                                  detail: "Ignored \(shown): \(error.description)")
+            }
         case .success(let link):
-            guard constantTimeEqual(link.key, store.agentKey) else {
+            guard let caller else {
                 log.error("Ignored \(shown, privacy: .public): \(AgentLinkError.wrongKey.description, privacy: .public)")
                 return
             }
-            switch perform(link.command, store: store) {
+            var card: BuoyTask?
+            switch perform(link.command, store: store, rules: rules, card: &card) {
             case .success(let message):
                 log.notice("\(message, privacy: .public)")
+                store.logActivity(actor: caller.name, card: card.flatMap { store.task($0.id) ?? $0 },
+                                  action: action, outcome: "ok", detail: message)
             case .failure(let error):
                 log.error("Ignored \(shown, privacy: .public): \(error.description, privacy: .public)")
+                store.logActivity(actor: caller.name, card: card, action: action, outcome: "refused",
+                                  detail: "Ignored \(shown): \(error.description)")
             }
         }
     }
 
-    private static func perform(_ command: AgentCommand, store: AppStore) -> Result<String, AgentLinkError> {
+    /// The board mode, and whether this link's key may move cards beyond the User only rules.
+    struct Rules {
+        let mode: BoardControl
+        let controls: Bool
+
+        static let hint = "this key can't control Delegated columns (Settings ▸ Agent)"
+
+        /// A board-rule refusal. In User only mode it reads exactly as it always has; in
+        /// Shared or External mode it also says why this key was held to those rules.
+        func refuse(_ error: AgentLinkError) -> AgentLinkError {
+            guard mode != .user, !controls else { return error }
+            return .rejected("\(error.description); \(Self.hint)")
+        }
+
+        /// Parse errors that only a trusted key would have avoided get the same note.
+        func explainParse(_ error: AgentLinkError, action: String) -> AgentLinkError {
+            switch error {
+            case .unknownParameter("column") where action == "add": refuse(error)
+            case .invalid("column", let why) where why.hasPrefix("done "): refuse(error)
+            default: error
+            }
+        }
+    }
+
+    /// A card by Buoy id, or by the id another system gave it.
+    private static func resolve(_ ref: AgentRef, _ store: AppStore) -> Result<BuoyTask, AgentLinkError> {
+        switch ref {
+        case .id(let id):
+            guard let task = store.task(id) else { return .failure(.notFound(id)) }
+            return .success(task)
+        case .external(let externalID, let source):
+            let found = store.cards(externalID: externalID, source: source)
+            switch found.count {
+            case 0: return .failure(.notFoundExternal(externalID, source: source))
+            case 1: return .success(found[0])
+            default:
+                let list = found.map { "“\($0.externalSource)” [\($0.id.uuidString)]" }.joined(separator: "; ")
+                return .failure(.rejected("\(found.count) cards have external_id “\(externalID)”: \(list); add external_source to pick one"))
+            }
+        }
+    }
+
+    private static func externalLabel(_ id: String, _ source: String) -> String {
+        "external_id “\(id)”\(source.isEmpty ? "" : " from “\(source)”")"
+    }
+
+    private static func perform(_ command: AgentCommand, store: AppStore, rules: Rules,
+                                card: inout BuoyTask?) -> Result<String, AgentLinkError> {
         switch command {
         case .add(let fields, let requestedID):
-            let id = requestedID ?? UUID()
-            if store.task(id) != nil || store.deletedTasks.contains(where: { $0.id == id }) {
+            var id = requestedID ?? UUID()
+            var restored = false
+            if !fields.externalID.isEmpty {
+                // Recreated while in the trash: the same card comes back, not a duplicate.
+                if let trashed = store.deletedTasks.first(where: {
+                    $0.externalSource == fields.externalSource && $0.externalID == fields.externalID
+                }) {
+                    store.purgeTrashed(trashed.id)
+                    id = trashed.id
+                    restored = true
+                } else if let owner = store.externalOwner(source: fields.externalSource, id: fields.externalID) {
+                    card = owner
+                    return .failure(.rejected("\(externalLabel(fields.externalID, fields.externalSource)) is already used by “\(owner.title)” [\(owner.id.uuidString)]; use update"))
+                }
+            }
+            if !restored && (store.task(id) != nil || store.deletedTasks.contains(where: { $0.id == id })) {
                 return .failure(.rejected("id \(id.uuidString) is already used"))
             }
             // "every monday" with no dates starts on the first Monday, as in quick entry.
@@ -50,14 +127,24 @@ enum AgentLinkHandler {
                                     later: fields.later)
             // Projects skip the review strip: Todo is where you look them over anyway.
             let review = store.reviewAgentTasks && fields.kind == .task
-            guard let task = store.add(entry, notes: fields.notes, id: id, source: .agent, pendingReview: review,
-                                       kind: fields.kind, column: .shaping, position: .top,
-                                       effortHours: fields.effortHours) else {
+            guard var task = store.add(entry, notes: fields.notes, id: id, source: .agent, pendingReview: review,
+                                       kind: fields.kind, column: fields.column ?? .shaping, position: .top,
+                                       effortHours: fields.effortHours, externalSource: fields.externalSource,
+                                       externalID: fields.externalID, externalURL: fields.externalURL) else {
                 return .failure(.rejected("couldn't add the \(fields.kind.rawValue)"))
             }
+            if fields.done {
+                store.complete([task.id], undoManager: nil)
+                task = store.task(task.id) ?? task
+            }
+            card = task
             let what = task.isProject ? "project" : "task"
             let outcome = review ? "waiting for review in Today"
+                : task.isCompleted ? "in Done"
                 : task.isProject ? "on the board in \(task.boardColumn.title)" : store.placementSummary(for: task)
+            if restored {
+                return .success("Restored \(what) “\(task.title)” [\(task.id.uuidString)] from the trash (\(externalLabel(task.externalID, task.externalSource))): \(outcome)")
+            }
             return .success("Added \(what) “\(task.title)” [\(task.id.uuidString)]: \(outcome)")
 
         case .complete(let target, let result):
@@ -90,53 +177,87 @@ enum AgentLinkHandler {
             store.snooze([id], .until(until), undoManager: nil)
             return .success("Snoozed “\(task.title)” [\(id.uuidString)] until \(until.iso)")
 
-        case .update(let id, let changes):
-            guard let task = store.task(id) else { return .failure(.notFound(id)) }
+        case .update(let ref, let changes):
+            let task: BuoyTask
+            switch resolve(ref, store) {
+            case .success(let found): task = found
+            case .failure(let error): return .failure(error)
+            }
+            card = task
+            let id = task.id
             var edited = changes.applied(to: task, today: store.today)
             if edited.leadDays > 0 && edited.dueOn == nil {
                 return .failure(.invalid("lead_days", "the task has no due date"))
             }
             if !edited.isProject {
-                if changes.column != nil { return .failure(.invalid("column", "only for projects")) }
+                if changes.column != nil || changes.done { return .failure(.invalid("column", "only for projects")) }
                 if changes.status != nil { return .failure(.invalid("status", "only for projects")) }
                 if changes.result != nil { return .failure(.invalid("result", "only for projects")) }
                 if changes.description != nil { return .failure(.invalid("description", "only for projects")) }
                 if changes.expectations != nil { return .failure(.invalid("expectations", "only for projects")) }
-            }
-            if !task.isProject && edited.isProject {
-                // A task becoming a project starts in Todo, like any new one.
-                if let column = changes.column, column != .shaping {
-                    return .failure(.rejected("a new project starts in Todo; only you move it to Ready"))
+                for (name, value) in [("external_source", changes.externalSource), ("external_id", changes.externalID),
+                                      ("external_url", changes.externalURL)] where value != nil {
+                    return .failure(.invalid(name, "only for projects"))
                 }
-                edited.boardColumn = .shaping
-                edited.boardPosition = store.boardPosition(.shaping, .top, excluding: id)
+            }
+            if changes.externalSource != nil || changes.externalID != nil,
+               let owner = store.externalOwner(source: edited.externalSource, id: edited.externalID, excluding: id) {
+                return .failure(.rejected("\(externalLabel(edited.externalID, edited.externalSource)) is already used by “\(owner.title)” [\(owner.id.uuidString)]"))
+            }
+            var moved = false
+            if !task.isProject && edited.isProject {
+                // A task becoming a project starts in Todo, like any new one (or, from a key
+                // that controls the board, wherever the link says).
+                let column = rules.controls ? (changes.column ?? .shaping) : .shaping
+                if !rules.controls, let wanted = changes.column, wanted != .shaping {
+                    return .failure(rules.refuse(.rejected("a new project starts in Todo; only you move it to Ready")))
+                }
+                edited.boardColumn = column
+                edited.boardPosition = store.boardPosition(column, .top, excluding: id)
+            } else if rules.controls, task.isProject, changes.column != nil || changes.done {
+                // Shared or External, trusted key: any column, Done included; status and result optional.
+                if let column = changes.column, column != task.boardColumn || task.isCompleted {
+                    if task.isCompleted { edited.completion = nil }   // out of Done, like dragging it
+                    edited.boardPosition = store.boardPosition(column, .top, excluding: id)
+                    if [.shaping, .blocked].contains(task.boardColumn) && changes.status == nil { edited.status = "" }
+                    if column == .review && changes.status == nil { edited.status = "" }
+                    moved = true
+                }
             } else if var column = changes.column, task.isProject, column != task.boardColumn {
                 // Sending a card back to Todo meant "blocked" before there was a Blocked column.
                 if column == .shaping { column = .blocked; edited.boardColumn = .blocked }
                 // You decide what's ready; the agent only works what you've handed it.
-                if task.isCompleted { return .failure(.rejected("“\(task.title)” is done; it isn't on the board")) }
+                if task.isCompleted { return .failure(rules.refuse(.rejected("“\(task.title)” is done; it isn't on the board"))) }
                 if task.boardColumn == .shaping || task.boardColumn == .blocked {
-                    return .failure(.rejected("“\(task.title)” is in \(task.boardColumn.title); only you move it to Ready"))
+                    return .failure(rules.refuse(.rejected("“\(task.title)” is in \(task.boardColumn.title); only you move it to Ready")))
                 }
                 // Blocked: back to the user, saying what's needed. Ready would loop.
                 if column == .blocked && (changes.status ?? "").isEmpty {
-                    return .failure(.missing("status: say what you need when moving a card to Blocked"))
+                    return .failure(rules.refuse(.missing("status: say what you need when moving a card to Blocked")))
                 }
                 if task.boardColumn == .review {
-                    return .failure(.rejected("“\(task.title)” is waiting for the user's review; only they move it on"))
+                    return .failure(rules.refuse(.rejected("“\(task.title)” is waiting for the user's review; only they move it on")))
                 }
                 if column == .review && edited.result.isEmpty {
-                    return .failure(.missing("result: say what you delivered when moving to review"))
+                    return .failure(rules.refuse(.missing("result: say what you delivered when moving to review")))
                 }
                 // Handed in: the result says it all now, so last progress line goes.
                 if column == .review && changes.status == nil { edited.status = "" }
                 edited.boardPosition = store.boardPosition(column, .top, excluding: id)
             }
             store.update(edited)
-            if edited.isProject && edited.boardColumn == .review && task.boardColumn != .review {
+            let finishing = changes.done && rules.controls && edited.isProject
+            if finishing && !(store.task(id)?.isCompleted ?? true) { store.complete([id], undoManager: nil) }
+            if !finishing && edited.isProject && edited.boardColumn == .review
+                && (task.boardColumn != .review || task.isCompleted) {
                 store.onHandedIn?(edited)
             }
-            return .success("Updated \(edited.isProject ? "project" : "task") “\(edited.title)” [\(id.uuidString)]")
+            let now = store.task(id) ?? edited
+            card = now
+            let message = "Updated \(now.isProject ? "project" : "task") “\(now.title)” [\(id.uuidString)]"
+            if finishing { return .success(message + ": now in Done") }
+            if moved { return .success(message + ": now in \(now.boardColumn.title)") }
+            return .success(message)
 
         case .suggest(let id, let move, let reason):
             guard let task = store.task(id) else { return .failure(.notFound(id)) }
@@ -178,9 +299,20 @@ enum AgentLinkHandler {
             store.reorder(.ready, ids)
             return .success("Reordered Ready: \(ids.compactMap { store.task($0)?.title }.joined(separator: " · "))")
 
-        case .delete(let id):
+        case .delete(.id(let id)):
+            card = store.task(id)
             guard let what = store.agentDelete(id) else { return .failure(.notFound(id)) }
             return .success("Deleted \(what) [\(id.uuidString)]; restorable for 30 days in Settings ▸ Agent")
+
+        case .delete(let ref):
+            let task: BuoyTask
+            switch resolve(ref, store) {
+            case .success(let found): task = found
+            case .failure(let error): return .failure(error)
+            }
+            card = task
+            guard let what = store.agentDelete(task.id) else { return .failure(.notFound(task.id)) }
+            return .success("Deleted \(what) [\(task.id.uuidString)]; restorable for 30 days in Settings ▸ Agent")
 
         case .note(let text):
             guard let note = store.addNote(text, source: .agent) else { return .failure(.missing("text")) }
@@ -193,11 +325,5 @@ enum AgentLinkHandler {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "a buoy:// link" }
         parts.queryItems = parts.queryItems?.map { $0.name == "key" ? URLQueryItem(name: "key", value: "•••") : $0 }
         return parts.string ?? "a buoy:// link"
-    }
-
-    private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
-        let x = Array(a.utf8), y = Array(b.utf8)
-        guard x.count == y.count, !y.isEmpty else { return false }
-        return zip(x, y).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
 }

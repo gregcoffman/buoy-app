@@ -13,8 +13,16 @@ public struct AgentLink: Equatable, Sendable {
 
     public static let actions = ["add", "complete", "snooze", "update", "note", "delete", "reorder", "suggest"]
 
-    /// Parses `url`. `today` is used to reject snoozes that wouldn't hide anything.
-    public static func parse(_ url: URL, today: LocalDate = .today()) -> Result<AgentLink, AgentLinkError> {
+    /// The `key` a link carries, before parsing: the app needs it to know what the caller may do.
+    public static func presentedKey(_ url: URL) -> String {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "key" }?.value ?? ""
+    }
+
+    /// Parses `url`. `today` is used to reject snoozes that wouldn't hide anything. With
+    /// `controlsBoard` (a trusted key in Shared or External mode), `add` also takes `column`, and
+    /// `column=done` is allowed; otherwise both are refused exactly as before.
+    public static func parse(_ url: URL, today: LocalDate = .today(),
+                             controlsBoard: Bool = false) -> Result<AgentLink, AgentLinkError> {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return .failure(.malformed)
         }
@@ -26,16 +34,19 @@ public struct AgentLink: Equatable, Sendable {
             guard params[item.name] == nil else { return .failure(.duplicate(item.name)) }
             params[item.name] = item.value ?? ""
         }
-        let allowed: Set<String> = switch action {
+        let external: Set<String> = ["external_source", "external_id", "external_url"]
+        var allowed: Set<String> = switch action {
         case "add": ["title", "description", "notes", "expectations", "show_on", "due_on", "lead_days", "tags", "id", "kind", "later", "effort_hours", "repeat"]
         case "complete": ["id", "title_match", "result"]
         case "snooze": ["id", "until"]
         case "update": ["id", "title", "description", "notes", "expectations", "show_on", "due_on", "lead_days", "tags", "kind", "column", "later", "status", "result", "effort_hours", "repeat"]
-        case "delete": ["id"]
+        case "delete": ["id", "external_id", "external_source"]
         case "reorder": ["list", "ids"]
         case "suggest": ["id", "later", "show_on", "due_on", "reason", "clear"]
         default: ["text"]
         }
+        if action == "add" || action == "update" { allowed.formUnion(external) }
+        if action == "add" && controlsBoard { allowed.insert("column") }
         if let unknown = params.keys.filter({ $0 != "key" && !allowed.contains($0) }).sorted().first {
             return .failure(.unknownParameter(unknown))
         }
@@ -53,9 +64,10 @@ public struct AgentLink: Equatable, Sendable {
                 if (leadDays ?? 0) > 0 && dueOn == nil { throw AgentLinkError.invalid("lead_days", "needs due_on") }
                 // A new project always starts at the top of Todo: only you move it to Ready.
                 let kind = try self.kind(params) ?? .task
-                for name in ["description", "expectations"] where kind != .project && params[name] != nil {
+                for name in ["description", "expectations", "column"] + external.sorted() where kind != .project && params[name] != nil {
                     throw AgentLinkError.invalid(name, "only for kind=project")
                 }
+                let (column, done) = try boardColumn(params, controlsBoard: controlsBoard)
                 // A project's description; notes and expectations (the older fields) fold into it.
                 let notes = kind == .project
                     ? Brief.combined(params["description"] ?? "", params["notes"] ?? "",
@@ -66,7 +78,11 @@ public struct AgentLink: Equatable, Sendable {
                     dueOn: dueOn, leadDays: leadDays ?? 0, tags: tags(params["tags"] ?? ""),
                     kind: kind, later: try flag(params, "later") ?? false,
                     effortHours: try effort(params),
-                    repeats: try repeats(params, today: today) ?? nil),
+                    repeats: try repeats(params, today: today) ?? nil,
+                    externalSource: text(params, "external_source") ?? "",
+                    externalID: text(params, "external_id") ?? "",
+                    externalURL: try externalURL(params) ?? "",
+                    column: column, done: done),
                     id: try uuid(params, "id"))
             case "complete":
                 let result = params["result"]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -82,8 +98,15 @@ public struct AgentLink: Equatable, Sendable {
                 guard until > today else { throw AgentLinkError.invalid("until", "\(until.iso) is not after today") }
                 command = .snooze(id: id, until: until)
             case "update":
-                guard let id = try uuid(params, "id") else { throw AgentLinkError.missing("id") }
+                // By Buoy id, or by external_id (and external_source, if ids could clash). Found by
+                // id, the external fields are changes; found by external_id, they pick the card.
+                let target = try ref(params, externalAreChanges: true)
                 var changes = AgentTaskChanges()
+                if case .id = target {
+                    changes.externalSource = text(params, "external_source")
+                    changes.externalID = text(params, "external_id")
+                }
+                if params["external_url"] != nil { changes.externalURL = try externalURL(params) ?? "" }
                 if let title = params["title"] {
                     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { throw AgentLinkError.invalid("title", "empty") }
@@ -98,17 +121,16 @@ public struct AgentLink: Equatable, Sendable {
                 changes.leadDays = try lead(params)
                 if let raw = params["tags"] { changes.tags = tags(raw) }
                 changes.kind = try kind(params)
-                changes.column = try column(params)
+                (changes.column, changes.done) = try boardColumn(params, controlsBoard: controlsBoard)
                 changes.later = try flag(params, "later")
                 changes.status = params["status"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 changes.result = params["result"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 if params["effort_hours"] != nil { changes.effortHours = .some(try effort(params)) }
                 changes.repeats = try repeats(params, today: today)
                 guard !changes.isEmpty else { throw AgentLinkError.missing("a field to change") }
-                command = .update(id: id, changes)
+                command = .update(target, changes)
             case "delete":
-                guard let id = try uuid(params, "id") else { throw AgentLinkError.missing("id") }
-                command = .delete(id)
+                command = .delete(try ref(params))
             case "suggest":
                 guard let id = try uuid(params, "id") else { throw AgentLinkError.missing("id") }
                 if try flag(params, "clear") == true {
@@ -229,15 +251,51 @@ public struct AgentLink: Equatable, Sendable {
     }
 
     static func column(_ params: [String: String]) throws -> BoardColumn? {
-        guard let raw = params["column"] else { return nil }
+        try boardColumn(params, controlsBoard: false).column
+    }
+
+    /// The column, or `done` (only when the caller controls the board).
+    static func boardColumn(_ params: [String: String], controlsBoard: Bool) throws -> (column: BoardColumn?, done: Bool) {
+        guard let raw = params["column"] else { return (nil, false) }
         // The Hermes Kanban names work too: todo is shaping, running is in_progress.
         let aliases: [String: BoardColumn] = ["todo": .shaping, "running": .inProgress]
         let value = raw.lowercased()
+        if value == "done" && controlsBoard { return (nil, true) }
         guard let column = aliases[value] ?? BoardColumn(rawValue: value) else {
+            if controlsBoard { throw AgentLinkError.invalid("column", "\(raw) (todo, ready, running, blocked, review or done)") }
             throw AgentLinkError.invalid("column", value == "done"
                 ? "done (use column=review; only the user moves a project to Done)" : "\(raw) (running, blocked or review)")
         }
-        return column
+        return (column, false)
+    }
+
+    /// Which card: `id`, or `external_id` (narrowed by `external_source` if given).
+    /// With `externalAreChanges` (update), an id plus external fields sets those fields;
+    /// otherwise giving both is a mistake.
+    static func ref(_ params: [String: String], externalAreChanges: Bool = false) throws -> AgentRef {
+        if let id = try uuid(params, "id") {
+            if !externalAreChanges, params["external_id"] != nil { throw AgentLinkError.conflicting("id", "external_id") }
+            return .id(id)
+        }
+        if let external = text(params, "external_id"), !external.isEmpty {
+            if params["id"] != nil { throw AgentLinkError.conflicting("id", "external_id") }
+            return .external(id: external, source: text(params, "external_source"))
+        }
+        throw AgentLinkError.missing("id")
+    }
+
+    /// Trimmed text, or nil when absent.
+    static func text(_ params: [String: String], _ name: String) -> String? {
+        params[name]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// `external_url`: a web link (http or https), or empty to clear it.
+    static func externalURL(_ params: [String: String]) throws -> String? {
+        guard let raw = text(params, "external_url") else { return nil }
+        guard raw.isEmpty || BuoyTask(title: "", externalURL: raw).externalLink != nil else {
+            throw AgentLinkError.invalid("external_url", "\(raw) (an http or https link)")
+        }
+        return raw
     }
 
     /// `1`/`0` (also true/false, yes/no).
@@ -278,10 +336,10 @@ public enum AgentCommand: Equatable, Sendable {
     /// `result` is what a project delivered.
     case complete(AgentTarget, result: String?)
     case snooze(id: UUID, until: LocalDate)
-    case update(id: UUID, AgentTaskChanges)
+    case update(AgentRef, AgentTaskChanges)
     case note(String)
     /// A task, project or note. Recoverable for 30 days.
-    case delete(UUID)
+    case delete(AgentRef)
     /// A new order, top first. `tasks`: your open tasks, in the order Today should show
     /// them. `ready`: every project in Ready, once.
     case reorder(AgentList, [UUID])
@@ -307,6 +365,13 @@ public enum BoardPlacement: String, Sendable, Equatable {
 public enum AgentTarget: Equatable, Sendable {
     case id(UUID)
     case titleMatch(String)
+}
+
+/// A card by Buoy id, or by the id another system gave it.
+public enum AgentRef: Equatable, Sendable {
+    case id(UUID)
+    /// `source` narrows it when two systems could use the same ids.
+    case external(id: String, source: String?)
 }
 
 /// A repeat from a link. `firstDay` is the first matching day for patterns like
@@ -341,6 +406,12 @@ public struct AgentTaskFields: Equatable, Sendable {
     public var later: Bool = false
     public var effortHours: Double?
     public var repeats: AgentRepeat?
+    public var externalSource: String = ""
+    public var externalID: String = ""
+    public var externalURL: String = ""
+    /// Only from a caller that controls the board: where the new card goes.
+    public var column: BoardColumn? = nil
+    public var done: Bool = false
 }
 
 /// Only the fields present in the link. A date set to `.some(nil)` is cleared.
@@ -360,6 +431,12 @@ public struct AgentTaskChanges: Equatable, Sendable {
     public var kind: TaskKind?
     /// Applied by the app, which checks the move is one an agent may make.
     public var column: BoardColumn?
+    /// `column=done`, only from a caller that controls the board.
+    public var done = false
+    public var externalSource: String?
+    public var externalID: String?
+    /// "" clears it.
+    public var externalURL: String?
     public var later: Bool?
     public var status: String?
     public var result: String?
@@ -373,6 +450,7 @@ public struct AgentTaskChanges: Equatable, Sendable {
     public var isEmpty: Bool {
         title == nil && description == nil && notes == nil && expectations == nil && showOn == nil && dueOn == nil && leadDays == nil && tags == nil
             && kind == nil && column == nil && later == nil && status == nil && result == nil && effortHours == nil && repeats == nil
+            && !done && externalSource == nil && externalID == nil && externalURL == nil
     }
 
     /// `task` with these changes applied.
@@ -399,6 +477,9 @@ public struct AgentTaskChanges: Equatable, Sendable {
         if let status { t.status = status }
         if let result { t.result = result }
         if let effortHours { t.effortHours = effortHours }
+        if let externalSource { t.externalSource = externalSource }
+        if let externalID { t.externalID = externalID }
+        if let externalURL { t.externalURL = externalURL }
         // After the dates, so a new repeat anchors on them.
         if let repeats {
             if let repeats { t = repeats.applied(to: t, today: today) } else { t.recurrence = nil }
@@ -423,6 +504,7 @@ public enum AgentLinkError: Error, Equatable, Sendable, CustomStringConvertible 
     case noMatch(String)
     case ambiguous(String, [String])
     case notFound(UUID)
+    case notFoundExternal(String, source: String?)
     case rejected(String)
 
     public var description: String {
@@ -438,6 +520,8 @@ public enum AgentLinkError: Error, Equatable, Sendable, CustomStringConvertible 
         case .noMatch(let t): "no open task titled “\(t)”"
         case .ambiguous(let t, let matches): "\(matches.count) open tasks titled “\(t)”: \(matches.joined(separator: "; "))"
         case .notFound(let id): "nothing with id \(id.uuidString)"
+        case .notFoundExternal(let id, let source):
+            "nothing with external_id “\(id)”\(source.map { " from “\($0)”" } ?? "")"
         case .rejected(let why): why
         }
     }

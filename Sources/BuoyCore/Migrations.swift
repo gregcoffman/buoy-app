@@ -153,6 +153,43 @@ public enum Migrations {
                 WHERE kind = 'project' AND board_column = 'shaping'
                   AND trim(status, char(32, 9, 10, 13)) <> '';
             """),
+        // External control, all off until you turn it on: links to cards in another system,
+        // named agent keys (stored only as a hash), an activity log, and a change feed
+        // (an index on updated_at and the delegated_cards view). Changes no existing row.
+        Migration(version: 14, name: "External control", sql: """
+            ALTER TABLE tasks ADD COLUMN external_source TEXT NOT NULL DEFAULT '';
+            ALTER TABLE tasks ADD COLUMN external_id TEXT NOT NULL DEFAULT '';
+            ALTER TABLE tasks ADD COLUMN external_url TEXT NOT NULL DEFAULT '';
+            CREATE UNIQUE INDEX tasks_external ON tasks(external_source, external_id) WHERE external_id <> '';
+            CREATE INDEX tasks_updated_at ON tasks(updated_at);
+            CREATE TABLE agent_keys (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                can_control_board INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at REAL NOT NULL,
+                actor TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
+                task_id TEXT,
+                external_id TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX activity_at ON activity(at);
+            CREATE VIEW delegated_cards AS
+                SELECT t.id, t.title, t.notes AS description, t.kind,
+                       CASE WHEN c.completed_at IS NOT NULL THEN 'done' ELSE t.board_column END AS board_column,
+                       t.board_position, t.status, t.result, t.effort_hours,
+                       t.external_source, t.external_id, t.external_url,
+                       t.source AS added_by, t.created_at, t.updated_at, c.completed_at, t.deleted_at
+                FROM tasks t LEFT JOIN completions c ON c.task_id = t.id
+                WHERE t.kind = 'project' OR t.external_id <> '';
+            """),
     ]
 
     public static var latestVersion: Int { all.map(\.version).max() ?? 0 }

@@ -10,6 +10,7 @@ struct SettingsView: View {
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
             NotificationSettings().tabItem { Label("Notifications", systemImage: "bell") }
             DataSettings().tabItem { Label("Data", systemImage: "externaldrive") }
+            DelegatedSettings().tabItem { Label("Delegated", systemImage: "rectangle.split.3x1") }
             AgentSettings().tabItem { Label("Agent", systemImage: "sparkles") }
         }
         .frame(width: 500)
@@ -136,6 +137,7 @@ private struct AgentSettings: View {
     @Environment(AppStore.self) private var store
     @State private var confirmingNewKey = false
     @State private var copied = false
+    @State private var addingKey = false
 
     var body: some View {
         Form {
@@ -164,6 +166,41 @@ private struct AgentSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Section {
+                if store.agentKeys.isEmpty {
+                    Text("None yet. Add a key for each integration, so you can trust one without trusting the others.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(store.agentKeys) { key in
+                    KeyRow(key: key)
+                }
+                Button("Add Key…") { addingKey = true }
+            } header: {
+                Text("Other keys")
+            } footer: {
+                Text("Each key is shown once, when you add it; Buoy keeps only a fingerprint of it, so nothing that reads Buoy's database can use it. A key that can control Delegated columns may move cards to any column, but only when Settings ▸ Delegated is Shared or External.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Section {
+                if store.activity.isEmpty {
+                    Text("Nothing yet. Every link a key sends is listed here for 90 days, with what Buoy did or why it refused.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(store.activity.prefix(100)) { ActivityRow(entry: $0) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 180)
+                }
+            } header: {
+                Text("Activity")
+            }
             Section("Deleted by agents") {
                 let tasks = store.deletedTasks, notes = store.deletedNotes
                 if tasks.isEmpty && notes.isEmpty {
@@ -185,11 +222,180 @@ private struct AgentSettings: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $addingKey) { AddKeySheet() }
+        .onAppear { store.reloadActivity() }
         .alert("Make a new key?", isPresented: $confirmingNewKey) {
             Button("Cancel", role: .cancel) {}
             Button("New Key") { store.regenerateAgentKey() }
         } message: {
             Text("Links using the current key will stop working until the agent has the new one.")
+        }
+    }
+}
+
+// MARK: - Delegated
+
+private struct DelegatedSettings: View {
+    @Environment(AppStore.self) private var store
+    @State private var pending: BoardControl?
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Who controls this board", selection: Binding(
+                    get: { store.boardControl },
+                    set: { mode in
+                        // Back to User only changes no cards, so it needs no confirmation.
+                        if mode == .user { store.boardControl = .user } else if mode != store.boardControl { pending = mode }
+                    })) {
+                    ForEach(BoardControl.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                Text(Self.explanation(store.boardControl))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if store.boardControl != .user && !store.agentKeys.contains(where: \.canControlBoard) {
+                    Label("No key can control the board yet. Turn on “Can control Delegated columns” for a key in Settings ▸ Agent.",
+                          systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .alert(pending.map { "Switch to \($0.title)?" } ?? "", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+            Button("Cancel", role: .cancel) { pending = nil }
+            Button("Switch to \(pending?.title ?? "")") {
+                if let pending { store.boardControl = pending }
+                pending = nil
+            }
+        } message: {
+            Text(pending.map(Self.warning) ?? "")
+        }
+    }
+
+    static func explanation(_ mode: BoardControl) -> String {
+        switch mode {
+        case .user:
+            "Agents can add cards and change their text, but only you move cards out of Todo, Blocked and Review, or into Done."
+        case .shared:
+            "Keys you trust can also move cards to any column, Done included. You can still drag cards yourself; the last change wins."
+        case .external:
+            "An outside system owns the cards it links: their column, title and description. Keys you trust can move, rename, rewrite and delete them, and your own edits to those cards may be overwritten."
+        }
+    }
+
+    /// One sentence on what the outside system will be able to do.
+    static func warning(_ mode: BoardControl) -> String {
+        switch mode {
+        case .user: ""
+        case .shared: "Trusted keys will be able to move cards to any column, including Done."
+        case .external: "Trusted keys will be able to move, rename, rewrite and delete cards, and your edits to their cards may be overwritten."
+        }
+    }
+}
+
+// MARK: - Keys and activity
+
+private struct KeyRow: View {
+    @Environment(AppStore.self) private var store
+    let key: AgentKey
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: "key").foregroundStyle(.secondary)
+                Text(key.name.isEmpty ? "Unnamed key" : key.name)
+                Spacer()
+                Button(role: .destructive) { confirmingDelete = true } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless)
+                    .help("Delete this key")
+            }
+            Toggle("Can control Delegated columns", isOn: Binding(
+                get: { key.canControlBoard }, set: { store.setCanControlBoard(key.id, $0) }))
+                .toggleStyle(.checkbox)
+                .font(.callout)
+        }
+        .alert("Delete “\(key.name)”?", isPresented: $confirmingDelete) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { store.deleteAgentKey(key.id) }
+        } message: {
+            Text("Links using this key will stop working.")
+        }
+    }
+}
+
+private struct AddKeySheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var secret: String?
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let secret {
+                Text("Copy “\(name)” now").font(.headline)
+                Text(secret)
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                Text("This is the only time Buoy shows it. Give it to the integration as key=… in its links.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button(copied ? "Copied" : "Copy Key") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(secret, forType: .string)
+                        copied = true
+                    }
+                    Spacer()
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                }
+            } else {
+                Text("Add a key").font(.headline)
+                TextField("Name, like “Kanban sync”", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(create)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Add Key", action: create)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+
+    private func create() {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        secret = store.addAgentKey(named: name)
+    }
+}
+
+private struct ActivityRow: View {
+    @Environment(AppStore.self) private var store
+    let entry: ActivityEntry
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: entry.outcome == "refused" ? "xmark.circle" : "checkmark.circle")
+                .foregroundStyle(entry.outcome == "refused" ? .orange : .secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(entry.at.formatted(date: .abbreviated, time: .shortened)) · \(entry.actor)\(entry.source.isEmpty ? "" : " · \(entry.source)")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(entry.detail)
+                    .font(.caption)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+            }
         }
     }
 }

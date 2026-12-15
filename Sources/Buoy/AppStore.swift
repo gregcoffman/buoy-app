@@ -97,6 +97,12 @@ final class AppStore {
     private(set) var agentKey = ""
     /// Agent-added tasks wait for review before joining your lists (on by default).
     var reviewAgentTasks = true { didSet { setSetting("agent.reviewNewTasks", reviewAgentTasks ? "1" : "0") } }
+    /// Who controls the Delegated board (Settings ▸ Delegated). User only unless you change it.
+    var boardControl: BoardControl = .user { didSet { setSetting("board.control", boardControl.rawValue) } }
+    /// Named keys for integrations, stored as hashes (Settings ▸ Agent).
+    private(set) var agentKeys: [AgentKey] = []
+    /// The latest activity-log lines, newest first (Settings ▸ Agent ▸ Activity).
+    private(set) var activity: [ActivityEntry] = []
 
     @ObservationIgnored private var clock: Timer?
     @ObservationIgnored private var toastTimer: Timer?
@@ -119,7 +125,9 @@ final class AppStore {
                 try? storage.repository.delete(noteIDs: blank)
             }
             try? storage.repository.purgeDeleted(before: Date().addingTimeInterval(-30 * 86_400))
+            try? storage.repository.purgeActivity(before: Date().addingTimeInterval(-90 * 86_400))
             reload()
+            reloadActivity()
             _ = try? storage.automaticBackupIfNeeded()
         } catch {
             startupError = "\(error)"
@@ -252,6 +260,8 @@ final class AppStore {
         let created: [UUID]
         do {
             created = try change(repo)
+            // The change feed: Delegated cards this touched count as changed now.
+            try repo.touch(ids)
         } catch {
             report("Couldn't \(label.lowercased())", error)
             reload()
@@ -265,6 +275,7 @@ final class AppStore {
             do {
                 try repo.delete(taskIDs: created)
                 try repo.save(snapshot)
+                try repo.touch(snapshot.map(\.id), onlyIfEdited: true)
             } catch {
                 self.report("Couldn't undo", error)
             }
@@ -295,7 +306,8 @@ final class AppStore {
     func add(_ entry: ParsedEntry, notes: String = "", undoManager: UndoManager? = nil, select: Bool = false,
              id: UUID = UUID(), source: ItemSource = .user, pendingReview: Bool = false,
              kind: TaskKind = .task, column: BoardColumn = .shaping, position: BoardPlacement = .top,
-             effortHours: Double? = nil) -> BuoyTask? {
+             effortHours: Double? = nil, externalSource: String = "", externalID: String = "",
+             externalURL: String = "") -> BuoyTask? {
         let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return nil }
         var rule = entry.recurrence
@@ -309,6 +321,9 @@ final class AppStore {
                             kind: kind, boardColumn: column, boardPosition: boardPosition(column, position))
         task.later = entry.later
         task.effortHours = effortHours
+        task.externalSource = externalSource
+        task.externalID = externalID
+        task.externalURL = externalURL
         markAdded([task.id])
         perform("Add Task", affecting: [], undoManager: undoManager, showToast: false) { repo in
             try repo.save(task)
@@ -570,9 +585,14 @@ final class AppStore {
                 return []
             }
         } else if column != project.boardColumn {
+            // In External mode, a card another system owns may be moved back by it: say so.
+            let managed = boardControl == .external && !project.externalSource.isEmpty
             perform("Moved to \(column.title)", affecting: [id], undoManager: undoManager, showToast: false) { repo in
                 try repo.save(moved)
                 return []
+            }
+            if managed {
+                present(Toast(message: "Moved to \(column.title). \(project.externalSource) may move it back.", undo: nil))
             }
         } else {
             // Reordering within a column: not worth a toast, but undoable.
@@ -675,6 +695,7 @@ final class AppStore {
         do {
             if var t = deletedTasks.first(where: { $0.id == id }) {
                 t.deletedAt = nil
+                t.updatedAt = Date()
                 try repo.save(t)
                 markAdded([id])
             } else if var n = deletedNotes.first(where: { $0.id == id }) {
@@ -1164,12 +1185,74 @@ final class AppStore {
         showMenuBarIcon = flag("menuBar.enabled", true)
         hotKey = repo.setting("hotKey").flatMap(HotKeyPreset.init(rawValue:)) ?? .controlSpace
         reviewAgentTasks = flag("agent.reviewNewTasks", true)
+        boardControl = repo.setting("board.control").flatMap(BoardControl.init(rawValue:)) ?? .user
+        agentKeys = (try? repo.loadAgentKeys()) ?? []
         if let key = repo.setting("agent.urlKey"), !key.isEmpty {
             agentKey = key
         } else {
             loadingSettings = false
             regenerateAgentKey()
         }
+    }
+
+    // MARK: Named keys and the activity log
+
+    /// Who a link's key belongs to, or nil if it matches no key.
+    func caller(forKey key: String) -> AgentCaller? {
+        AgentKey.match(key, defaultKey: agentKey, named: agentKeys)
+    }
+
+    /// Makes a named key and returns the secret, which is shown once and never stored.
+    func addAgentKey(named name: String) -> String? {
+        guard let repo = storage?.repository else { return nil }
+        let secret = AgentKey.newSecret()
+        let key = AgentKey(name: name.trimmingCharacters(in: .whitespacesAndNewlines), hash: AgentKey.hash(secret))
+        do { try repo.saveAgentKey(key) } catch { report("Couldn't add the key", error); return nil }
+        agentKeys = (try? repo.loadAgentKeys()) ?? agentKeys
+        return secret
+    }
+
+    func setCanControlBoard(_ id: UUID, _ allowed: Bool) {
+        guard let repo = storage?.repository, var key = agentKeys.first(where: { $0.id == id }) else { return }
+        key.canControlBoard = allowed
+        do { try repo.saveAgentKey(key) } catch { report("Couldn't change the key", error) }
+        agentKeys = (try? repo.loadAgentKeys()) ?? agentKeys
+    }
+
+    func deleteAgentKey(_ id: UUID) {
+        guard let repo = storage?.repository else { return }
+        do { try repo.deleteAgentKey(id) } catch { report("Couldn't delete the key", error) }
+        agentKeys = (try? repo.loadAgentKeys()) ?? agentKeys
+    }
+
+    func logActivity(actor: String, card: BuoyTask?, action: String, outcome: String, detail: String) {
+        try? storage?.repository.logActivity(actor: actor, source: card?.externalSource ?? "", taskID: card?.id,
+                                             externalID: card?.externalID ?? "", action: action,
+                                             outcome: outcome, detail: detail)
+        reloadActivity()
+    }
+
+    func reloadActivity() {
+        activity = (try? storage?.repository.loadActivity()) ?? []
+    }
+
+    /// The open (or trashed, with `trashed`) card another system knows as `externalID`.
+    func cards(externalID: String, source: String?, trashed: Bool = false) -> [BuoyTask] {
+        (trashed ? deletedTasks : tasks).filter {
+            $0.externalID == externalID && (source == nil || $0.externalSource == source)
+        }
+    }
+
+    /// Any row, open or trashed, already using this pair.
+    func externalOwner(source: String, id: String, excluding: UUID? = nil) -> BuoyTask? {
+        guard !id.isEmpty else { return nil }
+        return (tasks + deletedTasks).first { $0.id != excluding && $0.externalSource == source && $0.externalID == id }
+    }
+
+    /// Replaces a trashed card with a new one under the same id (an outside system recreated it).
+    func purgeTrashed(_ id: UUID) {
+        try? storage?.repository.purge(taskID: id)
+        reload()
     }
 
     /// A new random key; links with the old one stop working.

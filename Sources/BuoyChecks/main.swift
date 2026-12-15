@@ -778,7 +778,7 @@ group("Projects") {
     if case .failure(let e) = parse("buoy://add?key=K&title=X&kind=epic") { expectEqual(e, .invalid("kind", "epic (task or project)")) }
     else { check(false, "bad kind") }
     let someID = UUID()
-    if case .success(let link) = parse("buoy://delete?key=K&id=\(someID.uuidString)") { expectEqual(link.command, .delete(someID)) }
+    if case .success(let link) = parse("buoy://delete?key=K&id=\(someID.uuidString)") { expectEqual(link.command, .delete(.id(someID))) }
     else { check(false, "delete parses") }
     if case .failure(let e) = parse("buoy://delete?key=K") { expectEqual(e, .missing("id")) } else { check(false, "delete needs id") }
     if case .success(let link) = parse("buoy://update?key=K&id=\(someID.uuidString)&kind=project"), case .update(_, let ch) = link.command {
@@ -1303,6 +1303,145 @@ group("Migration v13: Blocked column") {
     expectEqual(touched, 0, "updated_at is left alone")
     let backups = (try? FileManager.default.contentsOfDirectory(atPath: storage.backupsDirectory.path)) ?? []
     check(backups.contains { $0.hasPrefix("Buoy-before-migration-v12-to-") }, "backup first: \(backups)")
+}
+
+group("External control: links") {
+    func parse(_ s: String, controls: Bool = false) -> Result<AgentLink, AgentLinkError> {
+        AgentLink.parse(URL(string: s)!, today: today, controlsBoard: controls)
+    }
+    let id = UUID()
+    // Without control, the old refusals are unchanged.
+    if case .failure(let e) = parse("buoy://add?key=K&title=X&kind=project&column=ready") { expectEqual(e, .unknownParameter("column")) }
+    else { check(false, "add column refused without control") }
+    if case .failure(let e) = parse("buoy://update?key=K&id=\(id)&column=done") {
+        expectEqual(e, .invalid("column", "done (use column=review; only the user moves a project to Done)"))
+    } else { check(false, "done refused without control") }
+    if case .failure(let e) = parse("buoy://update?key=K&title=x") { expectEqual(e, .missing("id"), "missing id unchanged") }
+    // With control: add takes a column, and done is a destination.
+    if case .success(let link) = parse("buoy://add?key=K&title=X&kind=project&column=running", controls: true),
+       case .add(let f, _) = link.command { check(f.column == .inProgress && !f.done, "add into Running") }
+    else { check(false, "add with column") }
+    if case .success(let link) = parse("buoy://update?key=K&id=\(id)&column=done", controls: true),
+       case .update(.id(let got), let ch) = link.command { check(got == id && ch.done && ch.column == nil && !ch.isEmpty, "update to done") }
+    else { check(false, "column=done with control") }
+    if case .failure(let e) = parse("buoy://update?key=K&id=\(id)&column=doing", controls: true) {
+        expectEqual(e, .invalid("column", "doing (todo, ready, running, blocked, review or done)"))
+    } else { check(false, "bad column with control") }
+    // External ids: on add, as a lookup on update and delete, and as changes when found by id.
+    if case .success(let link) = parse("buoy://add?key=K&title=X&kind=project&external_source=%20Kanban%20&external_id=K-1&external_url=https%3A%2F%2Fk.example%2F1"),
+       case .add(let f, _) = link.command {
+        check(f.externalSource == "Kanban" && f.externalID == "K-1" && f.externalURL == "https://k.example/1", "external fields on add, trimmed")
+    } else { check(false, "add with external fields") }
+    if case .failure(let e) = parse("buoy://add?key=K&title=X&external_id=K-1") { expectEqual(e, .invalid("external_id", "only for kind=project")) }
+    else { check(false, "external fields are for projects") }
+    if case .failure(let e) = parse("buoy://add?key=K&title=X&kind=project&external_url=javascript%3Aalert(1)") {
+        expectEqual(e, .invalid("external_url", "javascript:alert(1) (an http or https link)"))
+    } else { check(false, "only web links") }
+    if case .success(let link) = parse("buoy://update?key=K&external_id=K-1&external_source=Kanban&title=New"),
+       case .update(let ref, let ch) = link.command {
+        expectEqual(ref, .external(id: "K-1", source: "Kanban"))
+        check(ch.externalID == nil && ch.externalSource == nil && ch.title == "New", "lookup fields aren't changes")
+    } else { check(false, "update by external_id") }
+    if case .success(let link) = parse("buoy://update?key=K&id=\(id)&external_id=K-2&external_source=Jira&external_url="),
+       case .update(.id, let ch) = link.command {
+        check(ch.externalID == "K-2" && ch.externalSource == "Jira" && ch.externalURL == "", "found by id, they're changes")
+    } else { check(false, "set external fields by id") }
+    if case .success(let link) = parse("buoy://delete?key=K&external_id=K-1") { expectEqual(link.command, .delete(.external(id: "K-1", source: nil))) }
+    else { check(false, "delete by external_id") }
+    if case .failure(let e) = parse("buoy://delete?key=K&id=\(id)&external_id=K-1") { expectEqual(e, .conflicting("id", "external_id")) }
+    else { check(false, "delete with both") }
+    if case .failure(let e) = parse("buoy://delete?key=K&external_id=") { expectEqual(e, .missing("id")) } else { check(false, "delete needs a target") }
+    expectEqual(AgentLinkError.notFoundExternal("K-1", source: "Kanban").description, "nothing with external_id “K-1” from “Kanban”")
+    expectEqual(AgentLink.presentedKey(URL(string: "buoy://add?title=x&key=abc")!), "abc")
+    // Only web links open.
+    check(BuoyTask(title: "", externalURL: "https://k.example/1").externalLink != nil, "https opens")
+    check(BuoyTask(title: "", externalURL: "file:///etc/passwd").externalLink == nil, "file links don't")
+    check(BuoyTask(title: "", externalURL: "").externalLink == nil, "empty doesn't")
+}
+
+group("External control: keys") {
+    let trusted = AgentKey(name: "Kanban sync", hash: AgentKey.hash("secret-1"), canControlBoard: true)
+    let plain = AgentKey(name: "Script", hash: AgentKey.hash("secret-2"))
+    expectEqual(AgentKey.match("default-key", defaultKey: "default-key", named: [trusted]), AgentCaller(name: "Default", canControlBoard: false))
+    expectEqual(AgentKey.match("secret-1", defaultKey: "default-key", named: [trusted, plain])?.name, "Kanban sync")
+    expectEqual(AgentKey.match("secret-2", defaultKey: "default-key", named: [trusted, plain])?.canControlBoard, false)
+    check(AgentKey.match("nope", defaultKey: "default-key", named: [trusted]) == nil, "unknown key")
+    check(AgentKey.match("", defaultKey: "", named: []) == nil, "empty key never matches")
+    check(trusted.hash != "secret-1" && trusted.hash.count == 64, "stored as a SHA-256 hash")
+    let caller = AgentCaller(name: "Kanban sync", canControlBoard: true)
+    check(!caller.controlsBoard(in: .user) && caller.controlsBoard(in: .shared) && caller.controlsBoard(in: .external), "only outside User only")
+    check(!AgentCaller(name: "Default", canControlBoard: false).controlsBoard(in: .external), "untrusted never")
+    expectEqual(AgentKey.newSecret().count, 32)
+}
+
+group("Migration v14: external control") {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("buoy-v14-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let ids = (0..<3).map { _ in UUID() }
+    do {
+        let v13 = try Database(path: dir.appendingPathComponent("Buoy.sqlite").path)
+        for m in Migrations.all where m.version <= 13 { try v13.execute(m.sql) }
+        try v13.setUserVersion(13)
+        try v13.run("INSERT INTO tasks (id, title, kind, board_column, created_at, updated_at) VALUES (?, 'Card', 'project', 'review', 0, 5)", ids[0])
+        try v13.run("INSERT INTO tasks (id, title, kind, created_at, updated_at) VALUES (?, 'Milk', 'task', 0, 5)", ids[1])
+        try v13.run("INSERT INTO tasks (id, title, kind, board_column, created_at, updated_at) VALUES (?, 'Shipped', 'project', 'review', 0, 5)", ids[2])
+        try v13.run("INSERT INTO completions (id, task_id, completed_at) VALUES (?, ?, 7)", UUID(), ids[2])
+    }
+    let storage = try Storage(directory: dir)
+    expectEqual(storage.db.userVersion, Migrations.latestVersion)
+    let backups = (try? FileManager.default.contentsOfDirectory(atPath: storage.backupsDirectory.path)) ?? []
+    check(backups.contains { $0.hasPrefix("Buoy-before-migration-v13-to-") }, "backup first: \(backups)")
+    expectEqual(try storage.db.query("SELECT count(*) AS n FROM tasks WHERE updated_at <> 5 OR external_source <> '' OR external_id <> '' OR external_url <> ''").first?.int("n"), 0,
+                "no existing row changes")
+    let feed = try storage.db.query("SELECT title, board_column FROM delegated_cards ORDER BY title").map { "\($0.string("title")!):\($0.string("board_column")!)" }
+    expectEqual(feed, ["Card:review", "Shipped:done"], "the feed lists projects, with Done as a column")
+    expectEqual(try storage.db.query("SELECT count(*) AS n FROM activity").first?.int("n"), 0)
+    expectEqual(try storage.db.query("SELECT count(*) AS n FROM agent_keys").first?.int("n"), 0)
+    expectEqual(storage.repository.setting("board.control"), nil, "User only unless you change it")
+
+    // External ids round-trip, and a pair can't be used twice.
+    let repo = storage.repository
+    var card = try repo.loadAll().first { $0.id == ids[0] }!
+    card.externalSource = "Kanban"; card.externalID = "K-1"; card.externalURL = "https://k.example/1"
+    try repo.save(card)
+    let back = try repo.loadAll().first { $0.id == ids[0] }!
+    check(back.externalSource == "Kanban" && back.externalID == "K-1" && back.externalURL == "https://k.example/1", "round-trip")
+    var twin = BuoyTask(title: "Twin", kind: .project, externalSource: "Kanban", externalID: "K-1")
+    check((try? repo.save(twin)) == nil, "the same source and id can't be used twice")
+    twin.externalSource = "Jira"
+    check((try? repo.save(twin)) != nil, "the same id from another source is fine")
+    check((try? repo.save(BuoyTask(title: "Unlinked 1", kind: .project))) != nil && (try? repo.save(BuoyTask(title: "Unlinked 2", kind: .project))) != nil,
+          "empty ids never clash")
+
+    // Your deletes of Delegated cards are recorded for the feed; to-dos aren't.
+    try repo.delete(taskIDs: [ids[0], ids[1]])
+    let gone = try repo.loadActivity()
+    expectEqual(gone.map(\.action), ["deleted"])
+    check(gone.first?.taskID == ids[0] && gone.first?.externalID == "K-1" && gone.first?.source == "Kanban" && gone.first?.actor == "you",
+          "the deleted card's ids: \(gone)")
+    // Cards emptied from the trash after 30 days are recorded too.
+    var trashed = BuoyTask(title: "Old", kind: .project, externalSource: "Kanban", externalID: "K-9")
+    trashed.deletedAt = Date(timeIntervalSince1970: 10)
+    var oldTask = BuoyTask(title: "Old to-do")
+    oldTask.deletedAt = Date(timeIntervalSince1970: 10)
+    try repo.save(trashed); try repo.save(oldTask)
+    try repo.purgeDeleted(before: Date(timeIntervalSince1970: 20))
+    let emptied = try repo.loadActivity().filter { $0.actor == "Buoy" }
+    check(emptied.count == 1 && emptied.first?.externalID == "K-9" && emptied.first?.action == "deleted", "emptied from the trash: \(emptied)")
+    // touch: only Delegated cards, and untouched generated repeats keep updated_at == created_at.
+    let fresh = BuoyTask(title: "Generated", createdAt: Date(timeIntervalSince1970: 100), kind: .project)
+    try repo.save(fresh)
+    try repo.touch([fresh.id], onlyIfEdited: true)
+    expectEqual(try repo.loadAll().first { $0.id == fresh.id }?.updatedAt, Date(timeIntervalSince1970: 100))
+    try repo.touch([fresh.id])
+    check((try repo.loadAll().first { $0.id == fresh.id }?.updatedAt ?? .distantPast) > Date(timeIntervalSince1970: 100), "touched")
+    // Keys and the activity log.
+    try repo.saveAgentKey(AgentKey(name: "Kanban sync", hash: AgentKey.hash("s"), canControlBoard: true))
+    expectEqual(try repo.loadAgentKeys().map(\.name), ["Kanban sync"])
+    try repo.logActivity(actor: "Kanban sync", action: "update", outcome: "ok", detail: "old", at: Date(timeIntervalSince1970: 50))
+    try repo.purgeActivity(before: Date(timeIntervalSince1970: 60))
+    check(!(try repo.loadActivity()).contains { $0.detail == "old" }, "old activity is purged")
 }
 
 // MARK: - Report
